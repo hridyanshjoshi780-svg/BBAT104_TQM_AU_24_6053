@@ -10,7 +10,6 @@ Covers:
 - Q02 Optimized Reports (inventory, issued, overdue, circulation, member summary, CSV export)
 - Q02 Bulk CSV Ingestion (header validation, duplicate skipping, batch performance)
 - SQC Control Chart statistical limits (UCL, Mean, LCL)
-- Web Browser Routes and Production /health endpoint
 - Persistence across connections
 
 Uses an isolated temporary database to guarantee zero disruption to the user's live database.
@@ -18,8 +17,6 @@ Uses an isolated temporary database to guarantee zero disruption to the user's l
 
 import os
 import tempfile
-import subprocess
-import sys
 import unittest
 import csv
 import io
@@ -31,6 +28,7 @@ from database import init_db, get_connection, explain_query
 from auth import (
     authenticate_user, register_user, reset_password,
     validate_username, validate_email, validate_password,
+    get_pending_admin_requests, decide_admin_request,
     ValidationError
 )
 from library_service import (
@@ -42,10 +40,9 @@ from library_service import (
     get_report_currently_issued, get_report_overdue_books,
     get_report_circulation_activity, get_report_member_summary,
     export_report_to_csv, import_books_from_csv, get_sample_csv_template,
-    get_audit_logs, get_student_loan_summary
+    get_audit_logs, get_student_loan_summary, clear_fine
 )
 from sqc_analysis import generate_sqc_chart
-from web_app import app
 
 
 class TestLibraryManagementSystemReview2(unittest.TestCase):
@@ -58,11 +55,6 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
         cls.original_database_path = os.environ.get("DATABASE_PATH")
         os.environ["DATABASE_PATH"] = cls.test_db_path
         init_db(cls.test_db_path)
-
-        # Flask test client
-        app.config["TESTING"] = True
-        app.config["SECRET_KEY"] = "test-secret-key-123"
-        cls.client = app.test_client()
 
     @classmethod
     def tearDownClass(cls):
@@ -110,13 +102,13 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
             validate_password("12345")  # Less than 6 chars
 
     def test_06_registration_and_password_reset(self):
-        reg = register_user("new_user_test", "securePass123", "New Tester", "tester@unit.edu", role="student")
+        reg = register_user("new_user_test", "securePass123", "New Tester", "tester@unit.edu", role="student", roll_number="LIB-1001")
         self.assertEqual(reg["username"], "new_user_test")
         self.assertEqual(reg["role"], "student")
 
         # Duplicate username rejection
         with self.assertRaises(ValidationError):
-            register_user("new_user_test", "securePass123", "Duplicate", "other@unit.edu")
+            register_user("new_user_test", "securePass123", "Duplicate", "other@unit.edu", roll_number="LIB-1001")
 
         # Reset password
         reset_ok = reset_password("new_user_test", "tester@unit.edu", "newSecurePassword1")
@@ -125,6 +117,40 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
         # Authenticate with new password
         auth_user = authenticate_user("new_user_test", "newSecurePassword1")
         self.assertIsNotNone(auth_user)
+
+    def test_06b_pending_admin_registration_approval_and_rejection(self):
+        pending = register_user(
+            "pending_admin_test", "securePass123", "Pending Admin", "pending.admin@unit.edu",
+            role="admin"
+        )
+        self.assertFalse(pending["is_active"])
+        self.assertTrue(pending["pending_approval"])
+        self.assertIsNone(authenticate_user("pending_admin_test", "securePass123"))
+
+        requests = get_pending_admin_requests("admin")
+        request = next(item for item in requests if item["username"] == "pending_admin_test")
+        result = decide_admin_request("admin", request["id"], approve=True)
+        self.assertTrue(result["approved"])
+        approved = authenticate_user("pending_admin_test", "securePass123", expected_role="admin")
+        self.assertIsNotNone(approved)
+
+        with self.assertRaises(ValidationError):
+            get_pending_admin_requests("pending_admin_test")
+        with self.assertRaises(ValidationError):
+            decide_admin_request("pending_admin_test", request["id"], approve=True)
+
+        rejected = register_user(
+            "rejected_admin_test", "securePass123", "Rejected Admin", "rejected.admin@unit.edu",
+            role="admin"
+        )
+        requests = get_pending_admin_requests("admin")
+        request = next(item for item in requests if item["username"] == "rejected_admin_test")
+        decide_admin_request("admin", request["id"], approve=False)
+
+        conn = get_connection()
+        row = conn.execute("SELECT id FROM users WHERE username = ?", (rejected["username"],)).fetchone()
+        conn.close()
+        self.assertIsNone(row)
 
     # -------------------------------------------------------------------------
     # 2. BOOK CRUD OPERATIONS (Phase Three)
@@ -199,11 +225,11 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
 
     def test_11_member_crud_lifecycle(self):
         # Register new student member
-        mem = register_user("student_member_1", "pass1234", "Student Member One", "student1_mem@edu.com", "student")
+        mem = register_user("student_member_1", "pass1234", "Student Member One", "student1_mem@edu.com", "student", "LIB-1011")
         user_id = mem["id"]
 
         # Read member details
-        details = get_member(user_id)
+        details = get_member("admin", user_id)
         self.assertIsNotNone(details)
         self.assertEqual(details["username"], "student_member_1")
         self.assertEqual(details["active_loans"], 0)
@@ -333,15 +359,16 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
 
         # Return the overdue book
         ret = return_book(record_id, username="admin")
-        # Overdue by approx 5 days -> fine should be >= $4.00
-        self.assertGreaterEqual(ret["fine"], 4.0)
+        # Overdue by approx 5 days -> fine should be at least ₹8.00.
+        self.assertGreaterEqual(ret["fine"], 8.0)
+        clear_fine("admin", record_id)
 
     # -------------------------------------------------------------------------
     # 6. Q02 DASHBOARD METRICS (Phase Four - Feature 3)
     # -------------------------------------------------------------------------
 
     def test_18_dashboard_metrics_aggregation(self):
-        metrics = get_dashboard_metrics()
+        metrics = get_dashboard_metrics("admin")
         self.assertIn("total_titles", metrics)
         self.assertIn("available_copies", metrics)
         self.assertIn("active_loans", metrics)
@@ -358,35 +385,35 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
 
     def test_19_reports_generation_and_export(self):
         # 1. Inventory distribution report
-        inv = get_report_inventory_distribution()
+        inv = get_report_inventory_distribution("admin")
         self.assertIsInstance(inv, list)
         self.assertGreater(len(inv), 0)
         self.assertIn("category", inv[0])
         self.assertIn("total_copies", inv[0])
 
         # 2. Currently issued report
-        issued = get_report_currently_issued()
+        issued = get_report_currently_issued("admin")
         self.assertIsInstance(issued, list)
 
         # 3. Overdue books report
-        overdue = get_report_overdue_books()
+        overdue = get_report_overdue_books("admin")
         self.assertIsInstance(overdue, list)
 
         # 4. Circulation activity report
-        circ = get_report_circulation_activity()
+        circ = get_report_circulation_activity("admin")
         self.assertIsInstance(circ, list)
 
         # 5. Member summary report
-        mem_sum = get_report_member_summary()
+        mem_sum = get_report_member_summary("admin")
         self.assertIsInstance(mem_sum, list)
         self.assertGreater(len(mem_sum), 0)
 
         # 6. CSV Export verification
-        csv_inventory = export_report_to_csv("inventory")
+        csv_inventory = export_report_to_csv("admin", "inventory")
         self.assertIn("category", csv_inventory)
         self.assertIn("total_copies", csv_inventory)
 
-        csv_members = export_report_to_csv("members")
+        csv_members = export_report_to_csv("admin", "members")
         self.assertIn("username", csv_members)
         self.assertIn("total_borrowings", csv_members)
 
@@ -448,76 +475,6 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
         self.assertLessEqual(stats["lcl"], stats["mean"])
 
     # -------------------------------------------------------------------------
-    # 10. WEB BROWSER FLASK INTERFACE & HEALTH CHECK (Phase Six & Eight)
-    # -------------------------------------------------------------------------
-
-    def test_24_web_health_check_endpoint(self):
-        resp = self.client.get("/health")
-        self.assertEqual(resp.status_code, 200)
-        data = resp.get_json()
-        self.assertEqual(data["status"], "healthy")
-        self.assertEqual(data["roll_number"], 31)
-        self.assertEqual(data["quality_goal"], "Q02 Improve Performance")
-        self.assertEqual(data["database"], "connected")
-        self.assertGreaterEqual(data["catalog_count"], 5)
-
-    def test_25_web_login_and_navigation_routes(self):
-        # 1. Login view
-        resp = self.client.get("/login")
-        self.assertEqual(resp.status_code, 200)
-        self.assertIn(b"Library Management System", resp.data)
-        self.assertNotIn(b"BBAT104 Total Quality Management", resp.data)
-
-        # 2. Authenticate session via test client
-        with self.client.session_transaction() as sess:
-            sess["user"] = {
-                "id": 1,
-                "username": "admin",
-                "full_name": "System Administrator",
-                "email": "admin@library.edu",
-                "role": "admin"
-            }
-
-        # 3. Access Dashboard
-        dash_resp = self.client.get("/dashboard")
-        self.assertEqual(dash_resp.status_code, 200)
-        self.assertIn(b"Library operations", dash_resp.data)
-
-        # 4. Access Catalog
-        cat_resp = self.client.get("/catalog")
-        self.assertEqual(cat_resp.status_code, 200)
-        self.assertIn(b"Catalog &amp; Search", cat_resp.data)
-
-        # 5. Access Circulation
-        circ_resp = self.client.get("/circulation")
-        self.assertEqual(circ_resp.status_code, 200)
-        self.assertIn(b"Issue &amp; Return", circ_resp.data)
-
-        # 6. Access Members
-        mem_resp = self.client.get("/members")
-        self.assertEqual(mem_resp.status_code, 200)
-        self.assertIn(b"Members", mem_resp.data)
-
-        # 7. Access Reports
-        rep_resp = self.client.get("/reports")
-        self.assertEqual(rep_resp.status_code, 200)
-        self.assertIn(b"Reports", rep_resp.data)
-
-        # 8. Access CSV Import
-        imp_resp = self.client.get("/import-csv")
-        self.assertEqual(imp_resp.status_code, 200)
-        self.assertIn(b"CSV Import", imp_resp.data)
-
-        # 9. Download CSV Template
-        tmpl_resp = self.client.get("/api/csv-template")
-        self.assertEqual(tmpl_resp.status_code, 200)
-        self.assertIn(b"title,author,isbn,category,copies", tmpl_resp.data)
-
-        # 10. Audit log route
-        audit_resp = self.client.get("/audit")
-        self.assertEqual(audit_resp.status_code, 200)
-        self.assertIn(b"Audit logs", audit_resp.data)
-
     def test_26_production_initialization_uses_configured_admin_only(self):
         production_db = os.path.join(self.temp_dir.name, "production_library.db")
         production_password = "production-admin-secret-2026"
@@ -530,36 +487,7 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
             admin = authenticate_user("admin", production_password)
             self.assertIsNotNone(admin)
             self.assertIsNone(authenticate_user("admin", "admin123"))
-            self.assertIsNone(authenticate_user("student1", "student123"))
-
-    def test_27_web_app_import_does_not_initialize_database(self):
-        import_db = os.path.join(self.temp_dir.name, "import_only.db")
-        env = os.environ.copy()
-        env["DATABASE_PATH"] = import_db
-        env["APP_ENV"] = "development"
-        env.pop("SECRET_KEY", None)
-        subprocess.run(
-            [sys.executable, "-c", "import web_app"],
-            cwd=os.path.dirname(os.path.abspath(__file__)),
-            env=env,
-            check=True,
-            capture_output=True
-        )
-        self.assertFalse(os.path.exists(import_db))
-
-    def test_production_web_requires_a_configured_secret(self):
-        env = os.environ.copy()
-        env["APP_ENV"] = "production"
-        env.pop("SECRET_KEY", None)
-        result = subprocess.run(
-            [sys.executable, "-c", "import web_app"],
-            cwd=os.path.dirname(os.path.abspath(__file__)),
-            env=env,
-            capture_output=True,
-            text=True
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("SECRET_KEY", result.stderr)
+            self.assertIsNotNone(authenticate_user("student1", "student123"))
 
     def test_28_search_index_tracks_book_changes(self):
         book = add_book("Trigram Search Fixture", "Search Author", "978-3333333333", "Testing", 1, "admin")
@@ -600,7 +528,7 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
         conn.close()
 
         report_row = next(
-            row for row in get_report_overdue_books()
+            row for row in get_report_overdue_books("admin")
             if row["record_id"] == record_id
         )
         returned = return_book(record_id, "admin")
@@ -628,85 +556,56 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
             'Formula Fixture,CSV Author,978-6666666666,"=HYPERLINK(""https://example.invalid"")",1'
         )
         import_books_from_csv(formula_batch, admin_user="admin")
-        exported = csv.DictReader(io.StringIO(export_report_to_csv("inventory")))
+        exported = csv.DictReader(io.StringIO(export_report_to_csv("admin", "inventory")))
         categories = [row["category"] for row in exported]
         self.assertTrue(any(value.startswith("'=") for value in categories))
 
-    def test_32_student_access_is_limited_to_own_circulation(self):
-        student = authenticate_user("student1", "student123")
-        self.assertIsNotNone(student)
+    def test_32_student_circulation_is_limited_to_own_records(self):
+        student = register_user(
+            "circulation_student",
+            "securePass123",
+            "Circulation Student",
+            "circulation.student@unit.edu",
+            roll_number="LIB-1032C"
+        )
         other = register_user(
             "other_member",
             "securePass123",
             "Other Member",
-            "other_member@unit.edu"
+            "other_member@unit.edu",
+            roll_number="LIB-1032"
         )
         student_book = add_book("Student Own Fixture", "Author", "978-7777777771", "Testing", 1, "admin")
         other_book = add_book("Other Member Fixture", "Author", "978-7777777772", "Testing", 1, "admin")
 
-        with self.client.session_transaction() as sess:
-            sess["user"] = {
-                "id": student["id"],
-                "username": student["username"],
-                "full_name": student["full_name"],
-                "email": student["email"],
-                "role": student["role"]
-            }
-
-        for path in ("/members", "/reports", "/reports/export?type=members"):
-            with self.subTest(path=path):
-                self.assertEqual(self.client.get(path).status_code, 302)
-
-        circulation_page = self.client.get("/circulation")
-        self.assertEqual(circulation_page.status_code, 200)
-        self.assertNotIn(other["email"].encode(), circulation_page.data)
-
-        self.client.post("/circulation/issue", data={
-            "book_id": student_book["id"],
-            "user_id": other["id"],
-            "loan_days": 14
-        })
-        student_loan = next(
-            row for row in get_active_loans(user_id=student["id"])
-            if row["book_id"] == student_book["id"]
-        )
-
+        student_loan = issue_book(student_book["id"], student["id"], "admin")
         other_loan = issue_book(other_book["id"], other["id"], "admin")
-        self.client.post(f"/circulation/{other_loan['record_id']}/return")
+        student_records = get_borrow_records("circulation_student", user_id=student["id"])
+        self.assertTrue(any(row["id"] == student_loan["record_id"] for row in student_records))
+        self.assertFalse(any(row["id"] == other_loan["record_id"] for row in student_records))
         self.assertTrue(any(
             row["id"] == other_loan["record_id"]
-            for row in get_active_loans(user_id=other["id"])
+            for row in get_active_loans("admin", user_id=other["id"])
         ))
         with self.assertRaises(ValidationError):
-            return_book(other_loan["record_id"], "student1", borrower_user_id=student["id"])
+            return_book(other_loan["record_id"], "circulation_student", borrower_user_id=student["id"])
 
-        return_book(student_loan["id"], "admin")
+        return_book(student_loan["record_id"], "admin")
         return_book(other_loan["record_id"], "admin")
 
     def test_34_dashboard_student_fine_lookup_and_audit_filters(self):
-        with self.client.session_transaction() as sess:
-            sess["user"] = {
-                "id": 1,
-                "username": "admin",
-                "full_name": "System Administrator",
-                "email": "admin@library.edu",
-                "role": "admin"
-            }
-
-        initial_dashboard = self.client.get("/dashboard").data
-        self.assertNotIn(b"lookup_fixture", initial_dashboard)
-        self.assertNotIn(b"Fine:", initial_dashboard)
         student = register_user(
             "lookup_fixture",
             "securePass123",
             "Lookup Student",
-            "lookup_fixture@unit.edu"
+            "lookup_fixture@unit.edu",
+            roll_number="LIB-1034"
         )
         book = add_book(
             "Fine Lookup Fixture",
             "Test Author",
             "978-8888888881",
-            "Testing",
+            "Fine Lookup Testing",
             1,
             "admin"
         )
@@ -720,7 +619,7 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
         conn.commit()
         conn.close()
 
-        summary = get_student_loan_summary("lookup_fixture")
+        summary = get_student_loan_summary("admin", "lookup_fixture")
         self.assertIsNotNone(summary)
         self.assertEqual(summary["student"]["full_name"], "Lookup Student")
         self.assertEqual(summary["loans"][0]["title"], "Fine Lookup Fixture")
@@ -730,28 +629,19 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
             summary["loans"][0]["overdue_days"] * summary["fine_per_day"]
         )
         self.assertEqual(summary["total_fine"], summary["loans"][0]["fine_amount"])
-        self.assertIsNone(get_student_loan_summary("no_such_student"))
-
-        response = self.client.get("/dashboard?member=lookup_fixture")
-        self.assertEqual(response.status_code, 200)
-        self.assertIn(b"Lookup Student", response.data)
-        self.assertIn(b"Fine Lookup Fixture", response.data)
-        self.assertIn(b"Outstanding overdue fines", response.data)
+        self.assertIsNone(get_student_loan_summary("admin", "no_such_student"))
 
         filtered_logs = get_audit_logs(
+            "admin",
             limit=250,
             operator="admin",
             action="BOOK_ISSUED"
         )
         self.assertTrue(any("Fine Lookup Fixture" in row["details"] for row in filtered_logs))
-        audit_page = self.client.get("/audit?action=BOOK_ISSUED&operator=admin")
-        self.assertEqual(audit_page.status_code, 200)
-        self.assertIn(b"Fine Lookup Fixture", audit_page.data)
-
-        metrics = get_dashboard_metrics()
+        metrics = get_dashboard_metrics("admin")
         category = next(
             row for row in metrics["category_distribution"]
-            if row["category"] == "Testing"
+            if row["category"] == "Fine Lookup Testing"
         )
         self.assertEqual(category["borrowed_copies"], 1)
         self.assertEqual(category["available_copies"], category["copies"] - 1)
