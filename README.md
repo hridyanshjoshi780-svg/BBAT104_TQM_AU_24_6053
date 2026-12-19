@@ -1,5 +1,81 @@
 # Library Management System
 
+A desktop application for managing a library catalog, student accounts, book circulation, fines, reports, and administrative activity. It provides a role-based workspace for administrators and students, with local SQLite storage and a Tkinter/CustomTkinter graphical interface.
+
+## Project Overview
+
+The Library Management System centralizes common library operations that are otherwise handled across separate records or manual processes. It helps library staff maintain accurate inventory, register and approve accounts, issue and return books, track due dates and overdue fines, review reports, and monitor account activity.
+
+The main purpose of the project is to provide a practical, local desktop library workflow with clear separation between administrative and student responsibilities. It is intended for library staff or administrators and registered students or patrons. A fresh development database starts with a demo administrator and a demo student for evaluation.
+
+Administrators can manage the catalog, students and borrowing records, calculate and clear fines, view operational reports and dashboards, approve pending administrator accounts, and inspect the audit trail. Students can maintain an account, search and browse the catalog, borrow eligible books for a configured duration, return borrowed books, view due dates and fine status, and review their library profile and borrowing history.
+
+## Table of Contents
+
+- [Features](#features)
+- [Technology Stack](#technology-stack)
+- [System Requirements](#system-requirements)
+- [Installation and Setup](#installation-and-setup)
+- [Running the Application](#running-the-application)
+- [Demo Login Credentials](#demo-login-credentials)
+- [Project Structure](#project-structure)
+- [Testing and Performance](#testing-and-performance)
+- [Documentation References](#documentation-references)
+
+## Features
+
+### Authentication and Role-Based Access
+
+- Separate Administrator and Student login roles.
+- Password hashing with a per-user salt and PBKDF2-style password verification.
+- Role validation and inactive-account blocking during login.
+- Self-service account registration and password reset through the desktop interface.
+- Default Administrator restriction for administrative approval actions.
+- Student registration is active immediately.
+- Administrator registration creates an inactive account awaiting approval by the Default Administrator.
+
+### Book Inventory Management
+
+- Add books with title, author, ISBN, category and copy count.
+- Edit book metadata and maintain total and available copy counts.
+- Delete or deactivate catalog records with safeguards for active loans.
+- Search the catalog by text and filter results by category and availability.
+- Search uses indexed SQLite queries with a short-query fallback for substring lookup.
+- CSV bulk import support is implemented in the service layer.
+
+### Student and Circulation Management
+
+- View the student roster and selected student profiles.
+- Review each student's active loans, borrowing history and pending fines.
+- Issue a book for a duration from 1 to 90 days.
+- Record due dates and return dates.
+- Students can only request returns and view records associated with their own account.
+- Administrators can review and manage borrowing records.
+
+### Fines and Financial Status
+
+- Overdue fines are calculated against borrowed and returned loans based on elapsed overdue time.
+- Pending fine totals and fine status are visible in borrowing views.
+- Administrators can mark a returned loan's pending fine as paid or cleared.
+- Fine clearance is recorded in an append-only payment history rather than overwriting the loan's assessed fine.
+
+### Dashboards, Reports and Audit
+
+- Administrator dashboard with inventory, circulation and overdue KPIs.
+- Inventory distribution and recent activity views.
+- Operational reports for inventory, issued books, overdue books, circulation activity and member summaries.
+- Role-aware report access and parameterized database queries.
+- Audit Trail records account, catalog, circulation and administrative actions.
+- Audit records display timestamp, operator, action and event details.
+
+### Performance and Data Quality
+
+- SQLite with WAL mode, transaction protection and targeted indexes.
+- Atomic issue and return workflows for consistent copy counts and borrow records.
+- Indexed catalog search and report aggregation implemented in the service layer.
+- Automated tests run against an isolated temporary database.
+- A separate benchmark script measures search, circulation, bulk import, reports, dashboard aggregation and indexed lookup operations.
+
 ## BBAT104: Fundamentals of Total Quality Management
 
 ### Course Project 2026 to 2027 &bull; Review 2 Milestone
