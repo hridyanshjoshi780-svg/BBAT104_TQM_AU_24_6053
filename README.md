@@ -122,10 +122,9 @@ All official Review 1 deliverables are preserved and synchronized with the Revie
 | Deliverable | Document Link | Description |
 |---|---|---|
 | **Software Requirements Specification** | [docs/SRS.md](docs/SRS.md) | Full 16-section SRS covering functional, non-functional, system, database, and Q02 performance requirements |
-| **Project Scope Definition** | [docs/Scope_Definition.md](docs/Scope_Definition.md) | Comprehensive In-Scope, Out-of-Scope, Boundaries, Objectives, Deliverables, and Success Criteria |
-| **System Architecture Document** | [docs/System_Architecture.md](docs/System_Architecture.md) | Detailed architecture specification mapping all 5 Q02 performance features, desktop interface, and database layer |
-| **Architecture Flowchart (Mermaid)** | [architecture/library_management_architecture.mmd](architecture/library_management_architecture.mmd) | Plain-text editable Mermaid source diagram |
-| **Architecture Flowchart (SVG)** | [architecture/library_management_architecture.svg](architecture/library_management_architecture.svg) | Scalable vector graphics rendering for instant browser/evaluator viewing |
+| **Project Scope Definition** | [docs/Scope_Definition.md](docs/Scope_Definition.md) | Comprehensive scope, boundaries, objectives and success criteria |
+| **System Architecture Document** | [docs/System_Architecture.md](docs/System_Architecture.md) | Architecture specification for the desktop interface, service layer and database |
+| **Architecture Flowchart (Mermaid)** | [architecture/library_management_architecture.mmd](architecture/library_management_architecture.mmd) | Editable Mermaid architecture flowchart |
 
 ---
 
@@ -310,6 +309,40 @@ The following accounts are development/demo accounts. They should not be treated
 For production initialization, set `APP_ENV=production` and provide a strong `ADMIN_PASSWORD` of at least 12 characters that is not `admin123`. The application rejects an unsafe production administrator password.
 
 ---
+
+## Project Structure
+
+```text
+.
+├── app.py                         # Tkinter/CustomTkinter desktop application entry point
+├── auth.py                        # Authentication, registration and account approval
+├── database.py                    # SQLite schema, migrations and initial data setup
+├── library_service.py             # Catalog, circulation, fine and report operations
+├── benchmark.py                   # Synthetic performance benchmark suite
+├── sqc_analysis.py                # Statistical quality-control analysis utilities
+├── test_app.py                    # unittest regression and integration tests
+├── requirements.txt               # Direct Python dependencies
+├── run.sh                         # Linux/POSIX launcher
+├── library.db.bak                 # Backup database file kept in the repository
+├── README.md                      # Project documentation
+├── docs/
+│   ├── SRS.md                     # Software requirements specification
+│   └── Scope_Definition.md        # Project scope definition
+├── docs/System_Architecture.md    # System architecture specification
+└── architecture/
+    └── library_management_architecture.mmd
+```
+
+### Important Files
+
+- `app.py` builds the login, administrator and student desktop views and initializes the database at startup.
+- `auth.py` handles password hashing, authentication, account registration, password reset and Default Administrator approval decisions.
+- `database.py` creates tables, applies migrations and seeds a fresh development database.
+- `library_service.py` contains role-checked catalog, member, borrowing, fine, report and audit operations.
+- `benchmark.py` creates an isolated synthetic database and measures selected performance workloads.
+- `sqc_analysis.py` contains statistical quality-control chart support.
+- `test_app.py` contains the automated unittest suite.
+- `run.sh` loads `.env` when present and starts `app.py` with `.venv/bin/python` when available.
 
 ## Testing & Verification
 
