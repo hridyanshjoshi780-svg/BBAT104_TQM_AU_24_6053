@@ -129,15 +129,55 @@ All official Review 1 deliverables are preserved and synchronized with the Revie
 
 ---
 
-## Actual Technology Stack
+## Technology Stack
 
-| Component | Technology | Rationale |
+| Component | Technology | Purpose |
 |---|---|---|
-| **Programming Language** | Python 3.10+ (tested on Python 3.14) | Standard high-level language specified in BBAT104 curriculum; rapid prototyping, robust standard library. |
-| **Desktop Graphical Interface** | CustomTkinter / Tkinter | Local graphical interface with a standard-library Tkinter fallback. |
-| **Relational Database** | SQLite 3 with FTS5 trigram and WAL mode | ACID-compliant local storage with indexed substring search and strategic B-Tree indexes. SQLite must include FTS5 trigram support. |
-| **Data Processing & Analytics** | Pandas 3.0 & NumPy | Data-frame processing for analytical reports and SQC analysis; CSV import uses the Python standard library. |
-| **Statistical Quality Control** | Matplotlib 3.11 | Generates individual X-charts with Mean, UCL (+3&sigma;), and LCL (-3&sigma;) process control limits. |
+| Programming language | Python 3 | Application logic, authentication, database access, desktop UI and tests. |
+| Desktop GUI | Tkinter and CustomTkinter | Native desktop windows, forms, tables and role-based screens. Tkinter is the standard-library fallback. |
+| Database | SQLite 3 | Local persistent storage, indexed catalog search, transactions and WAL journaling. |
+| Password security | Python `hashlib` and `secrets` or secure random salt support | PBKDF2-HMAC-SHA256 password hashing and per-user salts. |
+| Data and analytics | Pandas, NumPy | Data-frame and numerical support for reporting and analysis modules. |
+| Statistical quality control | Matplotlib | Statistical control-chart generation. |
+| Testing | Python `unittest` | Automated unit and integration tests using isolated temporary databases. |
+| Package management | `pip` and `requirements.txt` | Installs the documented Python dependencies. |
+| Source control | Git | Repository cloning and version control. |
+
+The direct dependencies declared in `requirements.txt` are:
+
+- `customtkinter>=5.2.0`
+- `matplotlib>=3.8.0`
+- `numpy>=1.26.0`
+- `pandas>=2.2.0`
+
+Tkinter and SQLite are used through Python or the operating system and are not separately installed from this file on every platform.
+
+## System Requirements
+
+### Software Requirements
+
+- **Operating system:** Linux is the primary tested launcher environment. Tkinter-compatible desktop environments on Windows and macOS may also run the application with `python app.py`; this repository provides `run.sh` specifically for Linux and other POSIX shells.
+- **Python:** Python 3.10 or newer. Use the Python interpreter that provides Tkinter.
+- **Tkinter:** The system Python or selected virtual environment must include Tk support.
+- **Git:** Required only to clone and manage the repository.
+- **Packages:** Install the dependencies from `requirements.txt`.
+- **Display:** A graphical desktop session is required for the GUI. On a headless or display-less session, the application may use its CLI fallback.
+
+On Debian or Ubuntu Linux, if Tkinter is missing from the selected Python installation, it can usually be installed with:
+
+```bash
+sudo apt update
+sudo apt install -y python3-tk
+```
+
+### Hardware Requirements
+
+- **Minimum RAM:** 2 GB for a small local database and basic desktop use.
+- **Recommended RAM:** 4 GB or more for smoother operation and when running Pandas, Matplotlib and the benchmark suite.
+- **Processor:** A basic modern dual-core CPU is sufficient for normal library operations.
+- **Storage:** At least 500 MB free for Python, the virtual environment, dependencies and local database files. Additional space will be needed for larger catalogs or report output.
+
+These are practical desktop estimates, not enforced application limits.
 
 ---
 
