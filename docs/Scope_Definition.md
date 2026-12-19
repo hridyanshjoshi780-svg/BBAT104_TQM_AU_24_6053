@@ -36,11 +36,11 @@ The project is structured around specific technical and quality objectives align
 ## 3. Project Boundaries
 
 The boundaries of the project define the execution context:
-- **Application Type:** Responsive Web Application (with backward-compatible Desktop GUI).
-- **Operating Environment:** Browser-accessible (local or public HTTPS cloud hosting) and cross-platform workstation.
+- **Application Type:** Local Python desktop application.
+- **Operating Environment:** Cross-platform workstation with a local SQLite database.
 - **Execution Domain:** Institutional library circulation counter, student patron access, and administrative desk.
 - **Data Persistence:** Persistent SQLite relational database with WAL mode (`library.db`).
-- **User Interface:** Modern web browser interface (HTML5 / Tailwind CSS / Chart.js) and CustomTkinter desktop interface.
+- **User Interface:** Tkinter / CustomTkinter desktop interface.
 
 ---
 
