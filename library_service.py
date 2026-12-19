@@ -21,6 +21,47 @@ from auth import (
     validate_email, ValidationError
 )
 
+FINE_PER_OVERDUE_DAY = 1.0
+FINE_PER_OVERDUE_DAY = 2.0
+
+
+def _get_actor(username: str) -> dict:
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT id, username, role, is_active FROM users WHERE username = ?",
+        ((username or "").strip(),)
+    ).fetchone()
+    conn.close()
+    if not row or not row["is_active"]:
+        raise ValidationError("Authenticated account was not found or is inactive.")
+    return dict(row)
+
+
+def _require_admin(username: str) -> dict:
+    actor = _get_actor(username)
+    if actor["role"] != "admin":
+        raise ValidationError("Administrator permission is required for this operation.")
+    return actor
+
+
+def _pending_fine_for_user(cursor, user_id: int) -> float:
+    cursor.execute(
+        f"""SELECT COALESCE(SUM(MAX(0,
+                   (CASE WHEN r.status = 'BORROWED'
+                         THEN MAX(0, CAST(JULIANDAY('now', 'localtime') - JULIANDAY(r.due_date) AS INTEGER)) * {FINE_PER_OVERDUE_DAY}
+                         ELSE r.fine_amount END) - COALESCE(p.paid_amount, 0)
+               )), 0.0) AS pending_fine
+            FROM borrow_records r
+            LEFT JOIN (
+                SELECT borrow_record_id, SUM(amount) AS paid_amount
+                FROM fine_payments WHERE status IN ('PAID', 'CLEARED')
+                GROUP BY borrow_record_id
+            ) p ON p.borrow_record_id = r.id
+            WHERE r.user_id = ?""",
+        (user_id,)
+    )
+    return round(cursor.fetchone()["pending_fine"], 2)
+
 
 # =============================================================================
 # 1. FAST SEARCH (Q02 Feature 1)
@@ -115,8 +156,7 @@ def search_books_paginated(
     per_page: int = 15
 ) -> dict:
     """
-    Paginated search endpoint for the web interface.
-    Computes total count and returns slice for current page.
+    Return a counted page of matching books.
     """
     page = max(1, int(page))
     per_page = max(1, min(100, int(per_page)))
@@ -185,6 +225,7 @@ def get_all_categories() -> list[str]:
 
 def add_book(title: str, author: str, isbn: str, category: str, copies: int, admin_user: str) -> dict:
     """Add a new book to the library catalog with input validation and audit logging."""
+    _require_admin(admin_user)
     title = sanitize_text(title)
     author = sanitize_text(author)
     isbn = sanitize_text(isbn).upper()
@@ -249,6 +290,7 @@ def update_book(
     Update book bibliographic details and copy count.
     Ensures total copies does not fall below currently issued copies.
     """
+    _require_admin(admin_user)
     title = sanitize_text(title)
     author = sanitize_text(author)
     isbn = sanitize_text(isbn).upper()
@@ -313,6 +355,7 @@ def delete_book(book_id: int, admin_user: str) -> dict:
     Rejects deletion if active unreturned loans exist.
     If historical loans exist, archives book (soft-delete) to preserve referential integrity.
     """
+    _require_admin(admin_user)
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -364,14 +407,22 @@ def delete_book(book_id: int, admin_user: str) -> dict:
 # 3. MEMBER CRUD OPERATIONS (Phase Three)
 # =============================================================================
 
-def get_all_members(query: str = "", role: str = "All", limit: int = 100, offset: int = 0) -> tuple[list[dict], int]:
+def get_all_members(requesting_username: str, query: str = "", role: str = "All", limit: int = 100, offset: int = 0) -> tuple[list[dict], int]:
     """Retrieve registered members with active loan counts and total counts."""
+    _require_admin(requesting_username)
     conn = get_connection()
     cursor = conn.cursor()
 
-    sql = """
-        SELECT u.id, u.username, u.full_name, u.email, u.role, u.created_at, u.is_active,
-               (SELECT COUNT(*) FROM borrow_records b WHERE b.user_id = u.id AND b.status = 'BORROWED') as active_loans
+    sql = f"""
+        SELECT u.id, u.username, u.full_name, u.email, u.roll_number, u.role, u.created_at, u.is_active,
+               (SELECT COUNT(*) FROM borrow_records b WHERE b.user_id = u.id AND b.status = 'BORROWED') as active_loans,
+               (SELECT COALESCE(SUM(MAX(0, (CASE WHEN b.status = 'BORROWED'
+                    THEN MAX(0, CAST(JULIANDAY('now', 'localtime') - JULIANDAY(b.due_date) AS INTEGER)) * {FINE_PER_OVERDUE_DAY}
+                    ELSE b.fine_amount END) - COALESCE(p.paid_amount, 0))), 0.0)
+                FROM borrow_records b LEFT JOIN (
+                    SELECT borrow_record_id, SUM(amount) AS paid_amount FROM fine_payments
+                    WHERE status IN ('PAID', 'CLEARED') GROUP BY borrow_record_id
+                ) p ON p.borrow_record_id = b.id WHERE b.user_id = u.id) AS pending_fine
         FROM users u
         WHERE u.is_active = 1
     """
@@ -411,12 +462,13 @@ def get_all_members(query: str = "", role: str = "All", limit: int = 100, offset
     return members, total_count
 
 
-def get_member(user_id: int) -> dict | None:
+def get_member(requesting_username: str, user_id: int) -> dict | None:
     """Retrieve member profile and loan statistics."""
+    _require_admin(requesting_username)
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        """SELECT u.id, u.username, u.full_name, u.email, u.role, u.created_at, u.is_active,
+        """SELECT u.id, u.username, u.full_name, u.email, u.roll_number, u.role, u.created_at, u.is_active,
                   (SELECT COUNT(*) FROM borrow_records b WHERE b.user_id = u.id AND b.status = 'BORROWED') as active_loans,
                   (SELECT COUNT(*) FROM borrow_records b WHERE b.user_id = u.id) as total_loans
            FROM users u
@@ -428,16 +480,18 @@ def get_member(user_id: int) -> dict | None:
     return dict(row) if row else None
 
 
-def update_member(user_id: int, full_name: str, email: str, role: str, admin_user: str) -> dict:
+def update_member(user_id: int, full_name: str, email: str, role: str, admin_user: str, roll_number: str = None) -> dict:
     """Update member profile details with validation and unique email check."""
+    _require_admin(admin_user)
     full_name = sanitize_text(full_name)
     email = validate_email(email)
 
     if not full_name:
         raise ValidationError("Full name cannot be empty.")
 
-    if role not in ("student", "admin"):
-        role = "student"
+    if role != "student":
+        raise ValidationError("Role changes are restricted: only student roles may be assigned by administrators.")
+    roll_number = sanitize_text(roll_number).upper() or None
 
     conn = get_connection()
     cursor = conn.cursor()
@@ -454,15 +508,28 @@ def update_member(user_id: int, full_name: str, email: str, role: str, admin_use
         conn.close()
         raise ValidationError(f"Email '{email}' is already registered to another user.")
 
+    if roll_number:
+        cursor.execute("SELECT id FROM users WHERE roll_number = ? AND id != ?", (roll_number, user_id))
+        if cursor.fetchone():
+            conn.close()
+            raise ValidationError(f"Roll number '{roll_number}' is already assigned.")
+
     cursor.execute(
-        "UPDATE users SET full_name = ?, email = ?, role = ? WHERE id = ?",
-        (full_name, email, role, user_id)
+        "UPDATE users SET full_name = ?, email = ?, role = ?, roll_number = COALESCE(?, roll_number) WHERE id = ?",
+        (full_name, email, role, roll_number, user_id)
     )
     conn.commit()
     conn.close()
 
     log_audit_trail(admin_user, "MEMBER_UPDATED", f"Updated member '{member['username']}' (ID: {user_id})")
-    return {"id": user_id, "username": member["username"], "full_name": full_name, "email": email, "role": role}
+    return {
+        "id": user_id,
+        "username": member["username"],
+        "full_name": full_name,
+        "email": email,
+        "role": role,
+        "roll_number": roll_number or member["roll_number"]
+    }
 
 
 def delete_member(user_id: int, admin_user: str) -> dict:
@@ -470,6 +537,7 @@ def delete_member(user_id: int, admin_user: str) -> dict:
     Safely delete or archive a library member.
     Rejects deletion if active unreturned loans exist.
     """
+    _require_admin(admin_user)
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -516,7 +584,7 @@ def delete_member(user_id: int, admin_user: str) -> dict:
 # 4. OPTIMIZED BOOK ISSUE AND RETURN (Phase Five & Core Q02 Objective)
 # =============================================================================
 
-def issue_book(book_id: int, user_id: int, username: str, loan_days: int = 14) -> dict:
+def issue_book(book_id: int, user_id: int, username: str, loan_days: int = 7) -> dict:
     """
     Issue a book to a user within an atomic transaction.
     Verifies:
@@ -531,7 +599,7 @@ def issue_book(book_id: int, user_id: int, username: str, loan_days: int = 14) -
     try:
         book_id = int(book_id)
         user_id = int(user_id)
-        loan_days = 14 if loan_days is None or loan_days == "" else int(loan_days)
+        loan_days = 7 if loan_days is None or loan_days == "" else int(loan_days)
     except (ValueError, TypeError):
         raise ValidationError("Invalid book ID, user ID, or loan duration.")
 
@@ -543,6 +611,7 @@ def issue_book(book_id: int, user_id: int, username: str, loan_days: int = 14) -
 
     try:
         cursor.execute("BEGIN IMMEDIATE")
+        actor = _get_actor(username)
 
         # 1. Verify book
         cursor.execute(
@@ -558,12 +627,18 @@ def issue_book(book_id: int, user_id: int, username: str, loan_days: int = 14) -
 
         # 2. Verify user
         cursor.execute(
-            "SELECT id, username, full_name, is_active FROM users WHERE id = ?",
+            "SELECT id, username, full_name, role, is_active FROM users WHERE id = ?",
             (user_id,)
         )
         user = cursor.fetchone()
-        if not user or not user["is_active"]:
+        if not user or not user["is_active"] or user["role"] != "student":
             raise ValidationError("Member not found or account is deactivated.")
+        if actor["role"] == "student" and actor["id"] != user_id:
+            raise ValidationError("Students may only borrow books for their own account.")
+
+        pending_fine = _pending_fine_for_user(cursor, user_id)
+        if pending_fine > 0:
+            raise ValidationError(f"Borrowing is blocked until the pending fine of ₹{pending_fine:.2f} is cleared.")
 
         # 3. Check duplicate active checkout
         cursor.execute(
@@ -645,6 +720,11 @@ def return_book(record_id: int, username: str, borrower_user_id: int = None) -> 
 
     try:
         cursor.execute("BEGIN IMMEDIATE")
+        actor = _get_actor(username)
+        if actor["role"] == "student":
+            if borrower_user_id is not None and borrower_user_id != actor["id"]:
+                raise ValidationError("Students may only return their own books.")
+            borrower_user_id = actor["id"]
 
         cursor.execute(
             """SELECT r.id, r.book_id, r.user_id, r.due_date, r.status, b.title, u.username as borrower
@@ -667,12 +747,12 @@ def return_book(record_id: int, username: str, borrower_user_id: int = None) -> 
         except ValueError:
             due_date = datetime.strptime(due_date_str, "%Y-%m-%d")
 
-        # Overdue fine calculation: $1.00 per day
+        # Freeze the overdue amount when the physical return is recorded.
         fine = 0.0
         if now > due_date:
             overdue_days = (now - due_date).days
             if overdue_days > 0:
-                fine = round(overdue_days * 1.0, 2)
+                fine = round(overdue_days * FINE_PER_OVERDUE_DAY, 2)
 
         # Update record
         cursor.execute(
@@ -703,7 +783,7 @@ def return_book(record_id: int, username: str, borrower_user_id: int = None) -> 
     log_audit_trail(
         username,
         "BOOK_RETURNED",
-        f"Returned '{record['title']}' for borrower '{record['borrower']}'. Fine: ${fine:.2f}"
+        f"Returned '{record['title']}' for borrower '{record['borrower']}'. Fine: ₹{fine:.2f}"
     )
 
     return {
@@ -715,21 +795,34 @@ def return_book(record_id: int, username: str, borrower_user_id: int = None) -> 
     }
 
 
-def get_borrow_records(user_id: int = None, status: str = "All", limit: int = 200) -> list[dict]:
+def get_borrow_records(requesting_username: str, user_id: int = None, status: str = "All", limit: int = 200) -> list[dict]:
     """Retrieve borrow records with optional user and status filters."""
+    actor = _get_actor(requesting_username)
+    if actor["role"] == "student":
+        if user_id is not None and int(user_id) != actor["id"]:
+            raise ValidationError("Students may only view their own borrowing history.")
+        user_id = actor["id"]
     conn = get_connection()
     cursor = conn.cursor()
 
     sql = """
         SELECT r.id, r.book_id, r.user_id, r.borrow_date, r.due_date, r.return_date,
                r.status, r.fine_amount, b.title, b.author, b.isbn, b.category,
-               u.username, u.full_name
+               u.username, u.full_name,
+               CASE WHEN r.status = 'BORROWED'
+                    THEN MAX(0, CAST(JULIANDAY('now', 'localtime') - JULIANDAY(r.due_date) AS INTEGER))
+                    ELSE 0 END AS overdue_days,
+               CASE WHEN r.status = 'BORROWED'
+                    THEN ROUND(MAX(0, CAST(JULIANDAY('now', 'localtime') - JULIANDAY(r.due_date) AS INTEGER)) * ?, 2)
+                ELSE r.fine_amount END AS estimated_fine,
+            COALESCE((SELECT SUM(p.amount) FROM fine_payments p WHERE p.borrow_record_id = r.id
+                    AND p.status IN ('PAID', 'CLEARED')), 0.0) AS paid_fine
         FROM borrow_records r
         JOIN books b ON r.book_id = b.id
         JOIN users u ON r.user_id = u.id
         WHERE 1=1
     """
-    params = []
+    params = [FINE_PER_OVERDUE_DAY]
 
     if user_id:
         sql += " AND r.user_id = ?"
@@ -744,36 +837,222 @@ def get_borrow_records(user_id: int = None, status: str = "All", limit: int = 20
 
     cursor.execute(sql, params)
     records = [dict(row) for row in cursor.fetchall()]
+    for record in records:
+        record["pending_fine"] = round(max(0.0, record["estimated_fine"] - record["paid_fine"]), 2)
+        record["fine_status"] = "CLEARED" if record["estimated_fine"] > 0 and record["pending_fine"] == 0 else (
+            "PENDING" if record["pending_fine"] > 0 else "NONE"
+        )
     conn.close()
     return records
 
 
-def get_active_loans(user_id: int = None) -> list[dict]:
+def get_active_loans(requesting_username: str, user_id: int = None) -> list[dict]:
     """Retrieve only active unreturned loans."""
-    return get_borrow_records(user_id=user_id, status="BORROWED", limit=500)
+    return get_borrow_records(requesting_username, user_id=user_id, status="BORROWED", limit=500)
 
 
-def get_audit_logs(limit: int = 100) -> list[dict]:
-    """Retrieve recent audit logs for the security and quality viewer."""
+def get_student_profile(requesting_username: str) -> dict:
+    """Return only the authenticated student's own profile."""
+    actor = _get_actor(requesting_username)
+    if actor["role"] != "student":
+        raise ValidationError("This profile view is limited to student accounts.")
+    conn = get_connection()
+    row = conn.execute(
+        "SELECT id, username, full_name, email, roll_number, role, created_at FROM users WHERE id = ?",
+        (actor["id"],)
+    ).fetchone()
+    conn.close()
+    return dict(row)
+
+
+def get_fine_history(requesting_username: str, user_id: int = None) -> list[dict]:
+    """List fine clearances for an admin or only the authenticated student's account."""
+    actor = _get_actor(requesting_username)
+    if actor["role"] == "student":
+        if user_id is not None and int(user_id) != actor["id"]:
+            raise ValidationError("Students may only view their own fine history.")
+        user_id = actor["id"]
+
+    conn = get_connection()
+    sql = """SELECT p.id, p.borrow_record_id, p.user_id, p.amount, p.status, p.paid_at,
+                    p.admin_username, b.title, u.username, u.full_name
+             FROM fine_payments p
+             JOIN borrow_records r ON r.id = p.borrow_record_id
+             JOIN books b ON b.id = r.book_id
+             JOIN users u ON u.id = p.user_id
+             WHERE 1 = 1"""
+    params = []
+    if user_id is not None:
+        sql += " AND p.user_id = ?"
+        params.append(user_id)
+    sql += " ORDER BY p.paid_at DESC, p.id DESC"
+    rows = [dict(row) for row in conn.execute(sql, params).fetchall()]
+    conn.close()
+    return rows
+
+
+def clear_fine(admin_username: str, borrow_record_id: int) -> dict:
+    """Record offline fine payment as an immutable clearance entry."""
+    _require_admin(admin_username)
+    try:
+        borrow_record_id = int(borrow_record_id)
+    except (TypeError, ValueError):
+        raise ValidationError("Invalid borrow record ID.")
+
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+        record = cursor.execute(
+            "SELECT id, user_id, status, fine_amount FROM borrow_records WHERE id = ?",
+            (borrow_record_id,)
+        ).fetchone()
+        if not record:
+            raise ValidationError("Fine record not found.")
+        if record["status"] != "RETURNED":
+            raise ValidationError("A fine can only be cleared after the book has been returned.")
+
+        paid = cursor.execute(
+            "SELECT COALESCE(SUM(amount), 0.0) AS total FROM fine_payments WHERE borrow_record_id = ?",
+            (borrow_record_id,)
+        ).fetchone()["total"]
+        outstanding = round(max(0.0, record["fine_amount"] - paid), 2)
+        if outstanding <= 0:
+            raise ValidationError("This fine has already been cleared.")
+
+        cursor.execute(
+            """INSERT INTO fine_payments (borrow_record_id, user_id, amount, status, admin_username)
+               VALUES (?, ?, ?, 'CLEARED', ?)""",
+            (borrow_record_id, record["user_id"], outstanding, admin_username)
+        )
+        payment_id = cursor.lastrowid
+        paid_at = cursor.execute("SELECT paid_at FROM fine_payments WHERE id = ?", (payment_id,)).fetchone()["paid_at"]
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    log_audit_trail(
+        admin_username,
+        "FINE_CLEARED",
+        f"Cleared fine of ₹{outstanding:.2f} for borrowing record {borrow_record_id}."
+    )
+    return {
+        "id": payment_id,
+        "borrow_record_id": borrow_record_id,
+        "user_id": record["user_id"],
+        "amount": outstanding,
+        "status": "CLEARED",
+        "paid_at": paid_at,
+        "admin_username": admin_username
+    }
+
+
+def get_audit_logs(
+    requesting_username: str,
+    limit: int = 100,
+    start_date: str = None,
+    end_date: str = None,
+    operator: str = "",
+    action: str = "All"
+) -> list[dict]:
+    """Retrieve recent audit logs with filters supported by the persisted schema."""
+    _require_admin(requesting_username)
+    conn = get_connection()
+    cursor = conn.cursor()
+    sql = """SELECT id, timestamp, username, action, details
+             FROM audit_logs WHERE 1 = 1"""
+    params = []
+    if start_date:
+        sql += " AND timestamp >= ?"
+        params.append(f"{start_date} 00:00:00")
+    if end_date:
+        sql += " AND timestamp <= ?"
+        params.append(f"{end_date} 23:59:59")
+    if operator:
+        sql += " AND username LIKE ?"
+        params.append(f"%{operator}%")
+    if action and action != "All":
+        sql += " AND action = ?"
+        params.append(action)
+    sql += " ORDER BY timestamp DESC, id DESC LIMIT ?"
+    params.append(limit)
+    cursor.execute(sql, params)
+    logs = [dict(row) for row in cursor.fetchall()]
+    conn.close()
+    return logs
+
+
+def get_circulation_events(requesting_username: str, limit: int = 100) -> list[dict]:
+    """Retrieve persisted issue and return audit events for the admin transaction log."""
+    _require_admin(requesting_username)
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
         """SELECT id, timestamp, username, action, details
            FROM audit_logs
-           ORDER BY timestamp DESC LIMIT ?""",
+           WHERE action IN ('BOOK_ISSUED', 'BOOK_RETURNED')
+           ORDER BY timestamp DESC, id DESC
+           LIMIT ?""",
         (limit,)
     )
-    logs = [dict(row) for row in cursor.fetchall()]
+    events = [dict(row) for row in cursor.fetchall()]
     conn.close()
-    return logs
+    return events
+
+
+def get_student_loan_summary(requesting_username: str, member_identifier: str) -> dict | None:
+    """Find a student by the existing username identifier and summarize active loans."""
+    _require_admin(requesting_username)
+    identifier = (member_identifier or "").strip()
+    if not identifier:
+        return None
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT id, username, full_name
+           FROM users
+           WHERE role = 'student' AND is_active = 1 AND username = ?""",
+        (identifier,)
+    )
+    student = cursor.fetchone()
+    if not student:
+        conn.close()
+        return None
+
+    cursor.execute(
+        """SELECT b.title, b.isbn, r.borrow_date, r.due_date,
+                  MAX(0, CAST(JULIANDAY('now', 'localtime') - JULIANDAY(r.due_date) AS INTEGER))
+                      AS overdue_days,
+                  ROUND(MAX(0, CAST(JULIANDAY('now', 'localtime') - JULIANDAY(r.due_date) AS INTEGER)) * ?, 2)
+                      AS fine_amount
+           FROM borrow_records r
+           JOIN books b ON b.id = r.book_id
+           WHERE r.user_id = ? AND r.status = 'BORROWED'
+           ORDER BY r.due_date ASC""",
+        (FINE_PER_OVERDUE_DAY, student["id"])
+    )
+    loans = [dict(row) for row in cursor.fetchall()]
+    pending_fine = _pending_fine_for_user(cursor, student["id"])
+    conn.close()
+    return {
+        "student": dict(student),
+        "loans": loans,
+        "total_fine": pending_fine,
+        "fine_per_day": FINE_PER_OVERDUE_DAY
+    }
 
 
 # =============================================================================
 # 5. DASHBOARD METRICS (Q02 Feature 3)
 # =============================================================================
 
-def get_dashboard_metrics() -> dict:
+def get_dashboard_metrics(requesting_username: str) -> dict:
     """
+    _require_admin(requesting_username)
     Consolidates core operational KPIs and chart data into a single fast aggregation (target < 100 ms).
     Derives all values dynamically from current database tables.
     """
@@ -805,14 +1084,28 @@ def get_dashboard_metrics() -> dict:
     cursor.execute("""
         SELECT
             COUNT(*) as active_loans,
-            COALESCE(SUM(CASE WHEN due_date < CURRENT_TIMESTAMP THEN 1 ELSE 0 END), 0) as overdue_loans,
-            COALESCE(SUM(fine_amount), 0.0) as total_fines
+            COALESCE(SUM(CASE WHEN due_date < DATETIME('now', 'localtime') THEN 1 ELSE 0 END), 0) as overdue_loans
         FROM borrow_records
         WHERE status = 'BORROWED'
     """)
     loan_stats = cursor.fetchone()
     active_loans = loan_stats["active_loans"]
     overdue_loans = loan_stats["overdue_loans"]
+
+    cursor.execute(
+        f"""SELECT COALESCE(SUM(MAX(0,
+                   (CASE WHEN r.status = 'BORROWED'
+                         THEN MAX(0, CAST(JULIANDAY('now', 'localtime') - JULIANDAY(r.due_date) AS INTEGER)) * {FINE_PER_OVERDUE_DAY}
+                         ELSE r.fine_amount END) - COALESCE(p.paid_amount, 0)
+               )), 0.0) AS outstanding_fines
+            FROM borrow_records r
+            LEFT JOIN (
+                SELECT borrow_record_id, SUM(amount) AS paid_amount
+                FROM fine_payments WHERE status IN ('PAID', 'CLEARED')
+                GROUP BY borrow_record_id
+            ) p ON p.borrow_record_id = r.id"""
+    )
+    outstanding_fines = round(cursor.fetchone()["outstanding_fines"], 2)
 
     # Total fines collected/accrued across all records
     cursor.execute("SELECT COALESCE(SUM(fine_amount), 0.0) as all_fines FROM borrow_records")
@@ -827,7 +1120,11 @@ def get_dashboard_metrics() -> dict:
 
     # 5. Category distribution for chart
     cursor.execute("""
-        SELECT category, COUNT(*) as titles, COALESCE(SUM(total_copies), 0) as copies
+        SELECT category,
+               COUNT(*) as titles,
+               COALESCE(SUM(total_copies), 0) as copies,
+               COALESCE(SUM(available_copies), 0) as available_copies,
+               COALESCE(SUM(total_copies - available_copies), 0) as borrowed_copies
         FROM books
         WHERE is_active = 1
         GROUP BY category
@@ -857,6 +1154,7 @@ def get_dashboard_metrics() -> dict:
         "active_loans": active_loans,
         "overdue_loans": overdue_loans,
         "total_fines_accrued": total_fines_accrued,
+        "outstanding_fines": outstanding_fines,
         "avg_search_latency_ms": avg_search_latency,
         "category_distribution": category_distribution,
         "recent_activity": recent_activity,
@@ -868,8 +1166,9 @@ def get_dashboard_metrics() -> dict:
 # 6. OPTIMIZED REPORTS & CSV EXPORT (Q02 Feature 2)
 # =============================================================================
 
-def get_report_inventory_distribution() -> list[dict]:
+def get_report_inventory_distribution(requesting_username: str) -> list[dict]:
     """Generates inventory distribution summary per category using SQL aggregation."""
+    _require_admin(requesting_username)
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("""
@@ -890,8 +1189,9 @@ def get_report_inventory_distribution() -> list[dict]:
     return report
 
 
-def get_report_currently_issued(category: str = "All") -> list[dict]:
+def get_report_currently_issued(requesting_username: str, category: str = "All") -> list[dict]:
     """Generates report of currently issued books."""
+    _require_admin(requesting_username)
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -907,7 +1207,7 @@ def get_report_currently_issued(category: str = "All") -> list[dict]:
             r.borrow_date,
             r.due_date,
             CASE
-                WHEN r.due_date < CURRENT_TIMESTAMP THEN 'OVERDUE'
+                WHEN r.due_date < DATETIME('now', 'localtime') THEN 'OVERDUE'
                 ELSE 'ON_LOAN'
             END as status
         FROM borrow_records r
@@ -927,8 +1227,9 @@ def get_report_currently_issued(category: str = "All") -> list[dict]:
     return report
 
 
-def get_report_overdue_books() -> list[dict]:
+def get_report_overdue_books(requesting_username: str) -> list[dict]:
     """Generates overdue books report with days overdue and estimated fines."""
+    _require_admin(requesting_username)
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -944,21 +1245,22 @@ def get_report_overdue_books() -> list[dict]:
             u.email,
             r.borrow_date,
             r.due_date,
-            ROUND((JULIANDAY(CURRENT_TIMESTAMP) - JULIANDAY(r.due_date)), 1) as days_overdue,
-            MAX(0, CAST(JULIANDAY(CURRENT_TIMESTAMP) - JULIANDAY(r.due_date) AS INTEGER)) as estimated_fine
+            ROUND((JULIANDAY('now', 'localtime') - JULIANDAY(r.due_date)), 1) as days_overdue,
+            MAX(0, CAST(JULIANDAY('now', 'localtime') - JULIANDAY(r.due_date) AS INTEGER)) * ? as estimated_fine
         FROM borrow_records r
         JOIN books b ON r.book_id = b.id
         JOIN users u ON r.user_id = u.id
         WHERE r.status = 'BORROWED' AND r.due_date < CURRENT_TIMESTAMP
         ORDER BY days_overdue DESC
-    """)
+    """, (FINE_PER_OVERDUE_DAY,))
     report = [dict(r) for r in cursor.fetchall()]
     conn.close()
     return report
 
 
-def get_report_circulation_activity(start_date: str = None, end_date: str = None) -> list[dict]:
+def get_report_circulation_activity(requesting_username: str, start_date: str = None, end_date: str = None) -> list[dict]:
     """Generates historical circulation activity report within an optional date range."""
+    _require_admin(requesting_username)
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -994,8 +1296,9 @@ def get_report_circulation_activity(start_date: str = None, end_date: str = None
     return report
 
 
-def get_report_member_summary() -> list[dict]:
+def get_report_member_summary(requesting_username: str) -> list[dict]:
     """Generates member borrowing summary report using SQL aggregation."""
+    _require_admin(requesting_username)
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("""
@@ -1019,21 +1322,23 @@ def get_report_member_summary() -> list[dict]:
     return report
 
 
-def export_report_to_csv(report_type: str, **kwargs) -> str:
+def export_report_to_csv(requesting_username: str, report_type: str, **kwargs) -> str:
     """Export any report into standard RFC-4180 CSV format."""
+    _require_admin(requesting_username)
     if report_type == "inventory":
-        data = get_report_inventory_distribution()
+        data = get_report_inventory_distribution(requesting_username)
     elif report_type == "issued":
-        data = get_report_currently_issued(category=kwargs.get("category", "All"))
+        data = get_report_currently_issued(requesting_username, category=kwargs.get("category", "All"))
     elif report_type == "overdue":
-        data = get_report_overdue_books()
+        data = get_report_overdue_books(requesting_username)
     elif report_type == "circulation":
         data = get_report_circulation_activity(
+            requesting_username,
             start_date=kwargs.get("start_date"),
             end_date=kwargs.get("end_date")
         )
     elif report_type == "members":
-        data = get_report_member_summary()
+        data = get_report_member_summary(requesting_username)
     else:
         raise ValidationError(f"Unknown report type: '{report_type}'")
 
@@ -1082,6 +1387,7 @@ def import_books_from_csv(csv_content: str, admin_user: str, max_rows: int = 100
       4. Single atomic commit using parameterized executemany.
     Returns comprehensive import summary.
     """
+    _require_admin(admin_user)
     start_time = time.perf_counter()
 
     if not csv_content or not csv_content.strip():

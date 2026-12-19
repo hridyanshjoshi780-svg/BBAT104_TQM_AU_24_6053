@@ -28,7 +28,7 @@ The purpose of this Software Requirements Specification (SRS) document is to spe
 This specification preserves the Review 1 requirements and records the verified Review 2 implementation and performance measurements.
 
 ### 2.2 Project Scope
-The Library Management System is a Python application with a responsive Flask browser interface, a backward-compatible CustomTkinter desktop interface, and an SQLite database. Pandas supports report processing, while Matplotlib is used for desktop statistical quality-control charts. The scope encompasses:
+The Library Management System is a Python desktop application with an SQLite database. The existing Tkinter / CustomTkinter interface provides local access, while reusable service modules retain the library operations and quality features. Pandas supports report processing, while Matplotlib is used for statistical quality-control charts. The scope encompasses:
 - Core book catalog registration and tracking.
 - Member (student/patron) record management.
 - Rapid issue and return circulation transactions with automated fine determination.
@@ -46,7 +46,7 @@ The intended primary users of the system include:
 4. **Academic Course Evaluator / Teacher:** University faculty evaluating system compliance with BBAT104 curriculum requirements, architectural soundness, and quantitative performance improvement metrics under Q02.
 
 ### 2.4 Product Overview
-The Library Management System transitions traditional manual or slow file-based library records into an indexed, automated application with a browser interface and a local desktop interface. Its performance features include indexed catalog search, bulk parameterized transactions, SQL aggregations, and lightweight dashboard summaries.
+The Library Management System transitions traditional manual or slow file-based library records into an indexed, automated local application. Its performance features include indexed catalog search, bulk parameterized transactions, SQL aggregations, and lightweight dashboard summaries.
 
 ---
 
@@ -116,7 +116,7 @@ The project is driven by seven core technical and quality objectives:
 ### 5.7 Operational Dashboard (FR-DB)
 - **FR-DB-01 (Summary KPI Cards):** The system shall calculate and display total books in catalog, total active loans, total registered members, and overdue loan counts.
 - **FR-DB-02 (Performance Metric Display):** The dashboard shall display average search latency and query execution performance statistics.
-- **FR-DB-03 (Visual Charts):** The browser dashboard shall render graphical distribution charts (e.g., books per category and loan status) using Chart.js.
+- **FR-DB-03 (Visual Charts):** The system shall provide graphical distribution summaries (e.g., books per category and loan status) through its presentation layer.
 
 ### 5.8 Reports Generation (FR-RP)
 - **FR-RP-01 (Overdue Loan Report):** The system shall generate a dedicated report of all active loans whose due date is prior to the current system date.
@@ -250,10 +250,10 @@ Below is the detailed specification of the five assigned Q02 features:
 - **Review 2 Completed Implementation (Verified):**
   - **Fast Search:** FTS5 trigram-indexed multi-attribute substring matching for searches of 3+ characters, with a short-query fallback (mean latency: **2.14 ms**, target: $\le$ 50 ms).
   - **Optimized Reports:** 5 SQL/Pandas management summaries with CSV export (mean latency: **9.27 ms**, target: $\le$ 200 ms).
-  - **Operational Dashboard:** Real-time KPI control center with Chart.js distribution charts (mean aggregation time: **2.08 ms**, target: $\le$ 100 ms).
+  - **Operational Dashboard:** Reusable KPI aggregation and category distribution services (mean aggregation time: **2.08 ms**, target: $\le$ 100 ms).
   - **High-Throughput CSV Import:** Validated batch ingestion pipeline achieving **16,218.3 records/sec** (target: $\ge$ 1,000 rec/sec).
   - **Efficient Database Queries:** Seven B-Tree indexes, WAL mode, row factories, and atomic transactions (point lookup: **0.004 ms**, target: $\le$ 10 ms).
-  - **Web Application Tier:** Fully responsive browser interface built on Flask and Tailwind CSS with Gunicorn production server and `/health` monitoring endpoint.
+  - **Desktop Interface:** Existing Tkinter / CustomTkinter client for login, catalog search, issue and return, SQC charts, book addition, and audit viewing.
 
 ---
 
@@ -343,7 +343,7 @@ To guarantee high-speed query execution, the following indexes are specified:
 ### 11.2 System Outputs
 1. **Search Results Grid:** Dynamically populated tabular view showing matching books, author names, ISBNs, categories, and real-time available copies.
 2. **Circulation Confirmation:** Visual success prompts showing transaction ID, due date, or computed fine amount.
-3. **Dashboard KPI Visualizations:** Numeric metric tiles and embedded Chart.js distribution charts; the desktop SQC view uses Matplotlib.
+3. **Dashboard KPI Visualizations:** Numeric operational metrics and category summaries; the SQC view uses Matplotlib.
 4. **Analytical Reports:** Structured tabular reports and formatted exported CSV data files.
 5. **SQC Performance Charts:** Control charts (Individual X-Chart) plotting query latency values against Upper Control Limits (UCL), Mean ($\bar{X}$), and Lower Control Limits (LCL).
 6. **Audit & Error Messages:** Modal warning dialogues explaining validation errors or system statuses.
@@ -368,11 +368,9 @@ The following measurements are from `python benchmark.py` against 3,000 syntheti
 
 ## 13. Constraints
 
-1. **Single-host deployment:** The Flask application can be served through WSGI in a browser; SQLite remains a local file and does not support multi-host shared-database deployment.
+1. **Single-host operation:** The application uses a local SQLite file and is intended for single-machine operation rather than multi-host shared-database deployment.
 2. **SQLite Concurrency Model:** SQLite uses database-level locking for write operations; multi-threading must coordinate write access through sequential transactional execution.
-3. **Browser asset delivery:** The browser interface loads Tailwind CSS and Chart.js from public CDNs; its styling and charts require outbound browser access.
-4. **Optional desktop GUI:** Tkinter/CustomTkinter remains available as a backward-compatible local interface; the browser interface is the primary Review 2 application.
-5. **Cloud database persistence:** Cloud deployments must mount persistent storage and set `DATABASE_PATH` to its mount location to retain SQLite data across instance replacement.
+3. **Desktop GUI availability:** The graphical interface requires Tkinter; the application can use its CLI fallback when Tkinter or a display is unavailable.
 
 ---
 

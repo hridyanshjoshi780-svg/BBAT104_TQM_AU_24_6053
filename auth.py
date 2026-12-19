@@ -94,6 +94,10 @@ def authenticate_user(username: str, password: str, expected_role: str = None) -
         log_audit_trail(username, "LOGIN_FAILED", "User does not exist.")
         return None
 
+    if not user["is_active"]:
+        log_audit_trail(username, "LOGIN_FAILED", "Inactive or pending account login attempt.", user_id=user["id"])
+        return None
+
     if not verify_password(password, user["password_hash"], user["salt"]):
         log_audit_trail(username, "LOGIN_FAILED", "Incorrect password attempt.", user_id=user["id"])
         return None
@@ -112,7 +116,14 @@ def authenticate_user(username: str, password: str, expected_role: str = None) -
     return dict(user)
 
 
-def register_user(username: str, password: str, full_name: str, email: str, role: str = "student") -> dict:
+def register_user(
+    username: str,
+    password: str,
+    full_name: str,
+    email: str,
+    role: str = "student",
+    roll_number: str = None
+) -> dict:
     """
     Register a new user with input sanitization and password hashing.
     """
@@ -123,8 +134,15 @@ def register_user(username: str, password: str, full_name: str, email: str, role
     if not full_name:
         raise ValidationError("Full name cannot be empty.")
 
-    if role not in ("admin", "student"):
-        role = "student"
+    if role not in ("student", "admin"):
+        raise ValidationError("Registration role must be either student or admin.")
+
+    if role == "student":
+        roll_number = sanitize_text(roll_number).upper()
+        if not roll_number or len(roll_number) > 30:
+            raise ValidationError("A roll number of 1 to 30 characters is required.")
+    else:
+        roll_number = None
 
     conn = get_connection()
     cursor = conn.cursor()
@@ -140,19 +158,113 @@ def register_user(username: str, password: str, full_name: str, email: str, role
         conn.close()
         raise ValidationError(f"Email '{email}' is already registered.")
 
+    cursor.execute("SELECT id FROM users WHERE roll_number = ?", (roll_number,))
+    if cursor.fetchone():
+        conn.close()
+        raise ValidationError(f"Roll number '{roll_number}' is already assigned.")
+
     pw_hash, salt = hash_password(password)
 
+    is_active = 1 if role == "student" else 0
     cursor.execute(
-        """INSERT INTO users (username, password_hash, salt, role, full_name, email)
-           VALUES (?, ?, ?, ?, ?, ?)""",
-        (username, pw_hash, salt, role, full_name, email)
+          """INSERT INTO users (username, password_hash, salt, role, full_name, email, roll_number, is_active)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+          (username, pw_hash, salt, role, full_name, email, roll_number, is_active)
     )
     user_id = cursor.lastrowid
+
+    if role == "admin":
+        cursor.execute(
+            """INSERT INTO admin_approval_requests (user_id, username, full_name, email)
+               VALUES (?, ?, ?, ?)""",
+            (user_id, username, full_name, email)
+        )
+
     conn.commit()
     conn.close()
 
-    log_audit_trail(username, "USER_REGISTERED", f"New user '{username}' registered with role '{role}'.", user_id=user_id)
-    return {"id": user_id, "username": username, "role": role, "full_name": full_name, "email": email}
+    action = "USER_REGISTERED" if role == "student" else "ADMIN_APPROVAL_REQUESTED"
+    details = f"New user '{username}' registered with role '{role}'." if role == "student" else "Pending admin account created; approval is required."
+    log_audit_trail(username, action, details, user_id=user_id)
+    return {
+        "id": user_id,
+        "username": username,
+        "role": role,
+        "full_name": full_name,
+        "email": email,
+        "roll_number": roll_number,
+        "is_active": bool(is_active),
+        "pending_approval": role == "admin"
+    }
+
+
+def get_pending_admin_requests(requesting_username: str) -> list[dict]:
+    """Return pending admin registrations to the default admin only."""
+    conn = get_connection()
+    actor = conn.execute(
+        "SELECT id, role, is_active, is_default_admin FROM users WHERE username = ?",
+        (requesting_username,)
+    ).fetchone()
+    if not actor or not actor["is_active"] or actor["role"] != "admin" or not actor["is_default_admin"]:
+        conn.close()
+        raise ValidationError("Only the Default Admin can view admin approval requests.")
+
+    rows = conn.execute("""
+        SELECT r.id, r.user_id, r.username, r.full_name, r.email, r.requested_at
+        FROM admin_approval_requests r
+        JOIN users u ON u.id = r.user_id
+        WHERE u.is_active = 0 AND u.role = 'admin'
+        ORDER BY r.requested_at ASC
+    """).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def decide_admin_request(requesting_username: str, request_id: int, approve: bool) -> dict:
+    """Approve or reject one pending admin account. Only the default admin may decide."""
+    conn = get_connection()
+    actor = conn.execute(
+        "SELECT id, role, is_active, is_default_admin FROM users WHERE username = ?",
+        (requesting_username,)
+    ).fetchone()
+    if not actor or not actor["is_active"] or actor["role"] != "admin" or not actor["is_default_admin"]:
+        conn.close()
+        raise ValidationError("Only the Default Admin can approve or reject admin requests.")
+
+    request = conn.execute(
+        "SELECT id, user_id, username FROM admin_approval_requests WHERE id = ?",
+        (request_id,)
+    ).fetchone()
+    if not request:
+        conn.close()
+        raise ValidationError("The approval request no longer exists.")
+
+    user = conn.execute(
+        "SELECT id, username, role, is_active FROM users WHERE id = ?",
+        (request["user_id"],)
+    ).fetchone()
+    if not user or user["role"] != "admin":
+        conn.close()
+        raise ValidationError("The pending admin account is invalid.")
+
+    if approve:
+        conn.execute("UPDATE users SET is_active = 1 WHERE id = ?", (user["id"],))
+        action = "ADMIN_APPROVED"
+        details = f"Default Admin approved account '{user['username']}'."
+    else:
+        conn.execute("DELETE FROM users WHERE id = ?", (user["id"],))
+        action = "ADMIN_REJECTED"
+        details = f"Default Admin rejected and removed account '{user['username']}'."
+
+    conn.execute("DELETE FROM admin_approval_requests WHERE id = ?", (request_id,))
+    conn.execute(
+        "INSERT INTO audit_logs (username, action, details, user_id) VALUES (?, ?, ?, ?)",
+        (requesting_username, action, details, None if not approve else user["id"])
+    )
+    conn.commit()
+    conn.close()
+    log_audit_trail(requesting_username, action, details)
+    return {"approved": bool(approve), "username": user["username"]}
 
 
 def reset_password(username: str, email: str, new_password: str) -> bool:

@@ -176,11 +176,11 @@ def run_benchmark():
     report_latencies = []
     for _ in range(25):
         t0 = time.perf_counter()
-        get_report_inventory_distribution()
-        get_report_currently_issued()
-        get_report_overdue_books()
-        get_report_circulation_activity()
-        get_report_member_summary()
+        get_report_inventory_distribution("admin")
+        get_report_currently_issued("admin")
+        get_report_overdue_books("admin")
+        get_report_circulation_activity("admin")
+        get_report_member_summary("admin")
         t1 = time.perf_counter()
         report_latencies.append((t1 - t0) * 1000.0)
 
@@ -201,7 +201,7 @@ def run_benchmark():
     dash_latencies = []
     for _ in range(50):
         t0 = time.perf_counter()
-        get_dashboard_metrics()
+        get_dashboard_metrics("admin")
         t1 = time.perf_counter()
         dash_latencies.append((t1 - t0) * 1000.0)
 

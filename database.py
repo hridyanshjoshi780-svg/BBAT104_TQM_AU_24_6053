@@ -75,7 +75,30 @@ def init_db(db_path: str = None):
             role TEXT CHECK(role IN ('admin', 'student')) NOT NULL DEFAULT 'student',
             full_name TEXT NOT NULL,
             email TEXT UNIQUE NOT NULL,
+            roll_number TEXT UNIQUE,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            is_default_admin INTEGER NOT NULL DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    user_columns = {row["name"] for row in cursor.execute("PRAGMA table_info(users)")}
+    if "is_active" not in user_columns:
+        cursor.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
+    if "is_default_admin" not in user_columns:
+        cursor.execute("ALTER TABLE users ADD COLUMN is_default_admin INTEGER NOT NULL DEFAULT 0")
+    if "roll_number" not in user_columns:
+        cursor.execute("ALTER TABLE users ADD COLUMN roll_number TEXT")
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS admin_approval_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL UNIQUE,
+            username TEXT NOT NULL,
+            full_name TEXT NOT NULL,
+            email TEXT NOT NULL,
+            requested_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
         )
     """)
 
@@ -109,6 +132,21 @@ def init_db(db_path: str = None):
         )
     """)
 
+    # 3a. Fine clearances are append-only and never overwrite assessed fines.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS fine_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            borrow_record_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            amount REAL NOT NULL CHECK(amount > 0),
+            status TEXT NOT NULL CHECK(status IN ('PAID', 'CLEARED')) DEFAULT 'CLEARED',
+            paid_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            admin_username TEXT NOT NULL,
+            FOREIGN KEY (borrow_record_id) REFERENCES borrow_records (id) ON DELETE RESTRICT,
+            FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE RESTRICT
+        )
+    """)
+
     # 4. Audit Trail (Q04 Security Requirement)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS audit_logs (
@@ -137,23 +175,22 @@ def init_db(db_path: str = None):
 
     cursor.execute("BEGIN IMMEDIATE")
 
-    # Seed initial users if table is empty
+    # Seed exactly one default admin and one demo student in a fresh database.
     cursor.execute("SELECT COUNT(*) as count FROM users")
     if cursor.fetchone()['count'] == 0:
         admin_hash, admin_salt = hash_password(admin_password)
         cursor.execute(
-            """INSERT INTO users (username, password_hash, salt, role, full_name, email)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            ("admin", admin_hash, admin_salt, "admin", "System Administrator", "admin@library.edu")
+            """INSERT INTO users (username, password_hash, salt, role, full_name, email, is_active, is_default_admin)
+               VALUES (?, ?, ?, ?, ?, ?, 1, 1)""",
+            ("admin", admin_hash, admin_salt, "admin", "Default Administrator", "admin@library.edu")
         )
 
-        if not production:
-            student_hash, student_salt = hash_password("student123")
-            cursor.execute(
-                """INSERT INTO users (username, password_hash, salt, role, full_name, email)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                ("student1", student_hash, student_salt, "student", "Hridyansh (Student)", "student1@library.edu")
-            )
+        student_hash, student_salt = hash_password("student123")
+        cursor.execute(
+            """INSERT INTO users (username, password_hash, salt, role, full_name, email, roll_number, is_active)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 1)""",
+            ("student1", student_hash, student_salt, "student", "Demo Student", "student1@library.edu", "STUDENT001")
+        )
 
         # Log system initialization in Audit Trail
         cursor.execute(
@@ -200,6 +237,34 @@ def init_db(db_path: str = None):
 
     conn.commit()
 
+    # Ensure demo accounts exist exactly once even in databases that already contain users.
+    cursor.execute("SELECT id FROM users WHERE username = 'admin'")
+    if cursor.fetchone() is None:
+        admin_hash, admin_salt = hash_password(admin_password)
+        cursor.execute(
+            """INSERT INTO users (username, password_hash, salt, role, full_name, email, is_active, is_default_admin)
+               VALUES (?, ?, ?, 'admin', 'Default Administrator', 'admin@library.edu', 1, 1)""",
+            ("admin", admin_hash, admin_salt)
+        )
+    cursor.execute("SELECT id FROM users WHERE username = 'student1'")
+    if cursor.fetchone() is None:
+        student_hash, student_salt = hash_password("student123")
+        cursor.execute(
+            """INSERT INTO users (username, password_hash, salt, role, full_name, email, roll_number, is_active)
+               VALUES (?, ?, ?, 'student', 'Demo Student', 'student1@library.edu', 'STUDENT001', 1)""",
+            ("student1", student_hash, student_salt)
+        )
+    conn.commit()
+
+    # Preserve one permanent default admin across existing databases.
+    cursor.execute("UPDATE users SET is_default_admin = 0 WHERE role != 'admin'")
+    cursor.execute("UPDATE users SET is_default_admin = 0 WHERE username != 'admin'")
+    cursor.execute("SELECT id FROM users WHERE username = 'admin' AND role = 'admin'")
+    default_admin = cursor.fetchone()
+    if default_admin:
+        cursor.execute("UPDATE users SET is_active = 1, is_default_admin = 1 WHERE id = ?", (default_admin["id"],))
+    conn.commit()
+
     # Apply backward-compatible migrations: ensure is_active column exists
     for table in ("users", "books"):
         try:
@@ -207,6 +272,11 @@ def init_db(db_path: str = None):
             conn.commit()
         except sqlite3.OperationalError:
             pass  # Column already exists
+
+    user_columns = {row["name"] for row in cursor.execute("PRAGMA table_info(users)")}
+    if "roll_number" not in user_columns:
+        cursor.execute("ALTER TABLE users ADD COLUMN roll_number TEXT")
+        conn.commit()
 
     if production:
         cursor.execute(
@@ -228,8 +298,8 @@ def init_db(db_path: str = None):
 
         cursor.execute("SELECT id, password_hash, salt FROM users WHERE username = ?", ("student1",))
         student = cursor.fetchone()
-        if student and verify_password("student123", student["password_hash"], student["salt"]):
-            cursor.execute("UPDATE users SET is_active = 0 WHERE id = ?", (student["id"],))
+        if student:
+            cursor.execute("UPDATE users SET is_active = 1, roll_number = COALESCE(roll_number, 'STUDENT001') WHERE id = ?", (student["id"],))
         conn.commit()
 
     # 6. Strategic B-Tree Indexes for Q02 Performance Requirements
@@ -240,6 +310,8 @@ def init_db(db_path: str = None):
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_borrow_due_status ON borrow_records(status, due_date)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_metrics_timestamp ON search_metrics(timestamp)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs(timestamp)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_fine_payments_borrow ON fine_payments(borrow_record_id)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_fine_payments_user ON fine_payments(user_id, paid_at)")
     conn.commit()
 
     cursor.execute("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY)")
