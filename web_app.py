@@ -22,7 +22,7 @@ from flask import (
 
 from database import init_db, get_connection
 from auth import (
-    authenticate_user, register_user, ValidationError
+    authenticate_user, register_user, log_audit_trail, ValidationError
 )
 from library_service import (
     search_books_paginated, get_all_categories,
@@ -33,7 +33,8 @@ from library_service import (
     get_report_currently_issued, get_report_overdue_books,
     get_report_circulation_activity, get_report_member_summary,
     export_report_to_csv, get_sample_csv_template,
-    import_books_from_csv, get_audit_logs
+    import_books_from_csv, get_audit_logs, get_student_loan_summary,
+    get_circulation_events
 )
 
 # Initialize Flask application
@@ -117,6 +118,14 @@ def login():
 
 @app.route("/logout")
 def logout():
+    user = session.get("user")
+    if user:
+        log_audit_trail(
+            user["username"],
+            "LOGOUT",
+            "User signed out.",
+            user_id=user["id"]
+        )
     session.clear()
     flash("You have been signed out successfully.", "info")
     return redirect(url_for("login"))
@@ -130,7 +139,18 @@ def logout():
 @login_required
 def dashboard():
     metrics = get_dashboard_metrics()
-    return render_template("dashboard.html", metrics=metrics)
+    member_identifier = request.args.get("member", "").strip()
+    student_summary = None
+    student_searched = bool(member_identifier)
+    if student_searched and session["user"]["role"] == "admin":
+        student_summary = get_student_loan_summary(member_identifier)
+    return render_template(
+        "dashboard.html",
+        metrics=metrics,
+        member_identifier=member_identifier,
+        student_summary=student_summary,
+        student_searched=student_searched
+    )
 
 
 # =============================================================================
@@ -264,7 +284,7 @@ def circulation():
     if current_user["role"] == "admin":
         members, _ = get_all_members(limit=500)
         active_loans = get_active_loans()
-        recent_history = get_borrow_records(limit=25)
+        recent_history = get_circulation_events(limit=25)
     else:
         members = []
         active_loans = get_active_loans(user_id=current_user["id"])
@@ -565,8 +585,27 @@ def download_csv_template():
 @login_required
 @admin_required
 def audit_logs_view():
-    logs = get_audit_logs(limit=250)
-    return render_template("audit.html", logs=logs)
+    start_date = request.args.get("start_date", "").strip()
+    end_date = request.args.get("end_date", "").strip()
+    operator = request.args.get("operator", "").strip()
+    action = request.args.get("action", "All").strip() or "All"
+    logs = get_audit_logs(
+        limit=250,
+        start_date=start_date or None,
+        end_date=end_date or None,
+        operator=operator,
+        action=action
+    )
+    actions = sorted({row["action"] for row in get_audit_logs(limit=1000)})
+    return render_template(
+        "audit.html",
+        logs=logs,
+        actions=actions,
+        start_date=start_date,
+        end_date=end_date,
+        operator=operator,
+        selected_action=action
+    )
 
 
 # =============================================================================

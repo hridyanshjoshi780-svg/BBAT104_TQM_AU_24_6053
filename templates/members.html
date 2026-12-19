@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Members — BBAT104 Library Management System{% endblock %}
+{% block title %}Members — Library Management System{% endblock %}
 
 {% block content %}
 <div class="space-y-6">
@@ -9,13 +9,13 @@
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-800">
         <div>
             <h1 class="text-2xl font-bold text-white tracking-tight flex items-center gap-2">
-                <span>Member Management</span>
+                <span>Members</span>
                 <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-purple-500/20 text-purple-400 border border-purple-500/30">
                     Patrons & Admins
                 </span>
             </h1>
             <p class="text-xs text-slate-400 mt-1">
-                Registered students, library counter staff, and system administrators.
+                Search, register, and manage student and administrator accounts.
             </p>
         </div>
 
@@ -23,7 +23,7 @@
         <div>
             <button type="button" onclick="openAddMemberModal()"
                     class="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold text-xs transition flex items-center gap-1.5 shadow-md shadow-sky-600/30">
-                <span>➕</span> Register New Member
+                Register Member
             </button>
         </div>
         {% endif %}
@@ -33,12 +33,14 @@
     <div class="bg-[#1e293b] border border-slate-700/80 rounded-xl p-4 shadow-sm">
         <form method="GET" action="{{ url_for('members') }}" class="grid grid-cols-1 sm:grid-cols-12 gap-3 text-xs">
             <div class="sm:col-span-8">
-                <input type="text" name="q" value="{{ query }}"
+                <label for="member-search" class="sr-only">Search members by username, name, or email</label>
+                <input id="member-search" type="text" name="q" value="{{ query }}"
                        placeholder="Search by Username, Full Name, or Email..."
                        class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white placeholder-slate-500 focus:ring-1 focus:ring-sky-500 focus:outline-none">
             </div>
             <div class="sm:col-span-2">
-                <select name="role" onchange="this.form.submit()"
+                <label for="member-role" class="sr-only">Filter members by role</label>
+                <select id="member-role" name="role" onchange="this.form.submit()"
                         class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white focus:ring-1 focus:ring-sky-500 focus:outline-none">
                     <option value="All" {% if role == 'All' %}selected{% endif %}>All Roles</option>
                     <option value="student" {% if role == 'student' %}selected{% endif %}>Students</option>
@@ -61,6 +63,7 @@
                         <th class="py-3 px-4">Member Info</th>
                         <th class="py-3 px-4">Email</th>
                         <th class="py-3 px-4">Role</th>
+                        <th class="py-3 px-4">Account Status</th>
                         <th class="py-3 px-4 text-center">Active Loans</th>
                         <th class="py-3 px-4">Joined On</th>
                         {% if session['user']['role'] == 'admin' %}
@@ -80,6 +83,11 @@
                             <td class="py-3 px-4">
                                 <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold {% if m.role == 'admin' %}bg-purple-500/20 text-purple-300 border border-purple-500/30{% else %}bg-slate-700 text-slate-300{% endif %}">
                                     {{ m.role|upper }}
+                                </span>
+                            </td>
+                            <td class="py-3 px-4">
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold {% if m.is_active %}bg-emerald-500/20 text-emerald-300 border border-emerald-500/30{% else %}bg-slate-700 text-slate-300{% endif %}">
+                                    {{ 'Active' if m.is_active else 'Inactive' }}
                                 </span>
                             </td>
                             <td class="py-3 px-4 text-center">
@@ -112,7 +120,7 @@
                         {% endfor %}
                     {% else %}
                         <tr>
-                            <td colspan="6" class="py-12 text-center text-slate-400">
+                            <td colspan="7" class="py-12 text-center text-slate-400">
                                 No registered members found matching query.
                             </td>
                         </tr>

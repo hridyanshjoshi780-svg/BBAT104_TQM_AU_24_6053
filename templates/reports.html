@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Optimized Reports — BBAT104 Library Management System{% endblock %}
+{% block title %}Reports — Library Management System{% endblock %}
 
 {% block content %}
 <div class="space-y-6">
@@ -9,23 +9,20 @@
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-800">
         <div>
             <h1 class="text-2xl font-bold text-white tracking-tight flex items-center gap-2">
-                <span>Optimized Management Reports</span>
-                <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-sky-500/20 text-sky-400 border border-sky-500/30">
-                    Q02 Vectorized Reports
-                </span>
+                <span>Reports</span>
             </h1>
             <p class="text-xs text-slate-400 mt-1">
-                SQL group-by aggregations and Pandas vectorized summaries eliminating N+1 iteration delays.
+                Review inventory, circulation, overdue loans, and member activity.
             </p>
         </div>
 
         <div class="flex items-center gap-3">
             <span class="text-xs font-mono px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-sky-400">
-                ⚡ Latency: <strong class="text-white">{{ duration_ms }} ms</strong> (Target: &le; 200 ms)
+                Generated in <strong class="text-white">{{ duration_ms }} ms</strong>
             </span>
             <a href="{{ url_for('export_report_csv_route') }}?type={{ report_type }}&category={{ category }}&start_date={{ start_date }}&end_date={{ end_date }}"
                class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition flex items-center gap-1.5 shadow-md shadow-emerald-600/30">
-                <span>📥</span> Export to CSV
+                Export to CSV
             </a>
         </div>
     </div>
@@ -34,23 +31,23 @@
     <div class="flex flex-wrap gap-2 border-b border-slate-800 pb-3 text-xs">
         <a href="{{ url_for('reports', type='inventory') }}"
            class="px-3.5 py-2 rounded-lg font-medium transition {% if report_type == 'inventory' %}bg-sky-600 text-white{% else %}bg-slate-800 text-slate-300 hover:bg-slate-700{% endif %}">
-            📦 Category Inventory Summary
+            Category Inventory Summary
         </a>
         <a href="{{ url_for('reports', type='issued') }}"
            class="px-3.5 py-2 rounded-lg font-medium transition {% if report_type == 'issued' %}bg-sky-600 text-white{% else %}bg-slate-800 text-slate-300 hover:bg-slate-700{% endif %}">
-            🔄 Currently Issued Books
+            Currently Issued Books
         </a>
         <a href="{{ url_for('reports', type='overdue') }}"
            class="px-3.5 py-2 rounded-lg font-medium transition {% if report_type == 'overdue' %}bg-sky-600 text-white{% else %}bg-slate-800 text-slate-300 hover:bg-slate-700{% endif %}">
-            ⚠️ Overdue Books Audit
+            Overdue Books Audit
         </a>
         <a href="{{ url_for('reports', type='circulation') }}"
            class="px-3.5 py-2 rounded-lg font-medium transition {% if report_type == 'circulation' %}bg-sky-600 text-white{% else %}bg-slate-800 text-slate-300 hover:bg-slate-700{% endif %}">
-            📜 Circulation Activity Log
+            Circulation Activity Log
         </a>
         <a href="{{ url_for('reports', type='members') }}"
            class="px-3.5 py-2 rounded-lg font-medium transition {% if report_type == 'members' %}bg-sky-600 text-white{% else %}bg-slate-800 text-slate-300 hover:bg-slate-700{% endif %}">
-            👥 Member Borrowing Summaries
+            Member Borrowing Summaries
         </a>
     </div>
 
@@ -185,7 +182,7 @@
                             </tr>
                             {% endfor %}
                         {% else %}
-                            <tr><td colspan="5" class="py-8 text-center text-emerald-400">🎉 Excellent! No books are currently overdue.</td></tr>
+                            <tr><td colspan="5" class="py-8 text-center text-emerald-400">No books are currently overdue.</td></tr>
                         {% endif %}
                     </tbody>
                 </table>

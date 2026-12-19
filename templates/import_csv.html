@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Bulk CSV Import — BBAT104 Library Management System{% endblock %}
+{% block title %}CSV Import — Library Management System{% endblock %}
 
 {% block content %}
 <div class="space-y-6">
@@ -9,20 +9,17 @@
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-800">
         <div>
             <h1 class="text-2xl font-bold text-white tracking-tight flex items-center gap-2">
-                <span>Bulk Catalog Ingestion</span>
-                <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-purple-500/20 text-purple-400 border border-purple-500/30">
-                    Q02 High-Throughput Pipeline
-                </span>
+                <span>CSV Import</span>
             </h1>
             <p class="text-xs text-slate-400 mt-1">
-                Batch parameterization using SQLite <code class="text-sky-300">executemany</code> inside single atomic transactions.
+                Add multiple book records using the documented CSV format.
             </p>
         </div>
 
         <div>
             <a href="{{ url_for('download_csv_template') }}"
                class="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-700 font-semibold text-xs transition flex items-center gap-1.5 shadow-sm">
-                <span>📄</span> Download CSV Template
+                Download CSV Template
             </a>
         </div>
     </div>
@@ -33,7 +30,6 @@
             <div>
                 <label class="block text-xs font-semibold uppercase tracking-wider text-slate-300 mb-2">Select Catalog CSV File</label>
                 <div class="border-2 border-dashed border-slate-700 hover:border-sky-500 rounded-xl p-6 text-center cursor-pointer bg-slate-900/60 transition" onclick="document.getElementById('csvFileInput').click()">
-                    <span class="text-4xl block mb-2">📁</span>
                     <span class="text-sm font-semibold text-white block">Click to select or drag and drop a .csv file</span>
                     <span class="text-xs text-slate-400 mt-1 block">Maximum file size: 10 MB &bull; UTF-8 encoding</span>
                     <input type="file" id="csvFileInput" name="csv_file" accept=".csv,text/csv" required class="hidden" onchange="displayFilename(this)">
@@ -54,7 +50,7 @@
             <div class="flex justify-end">
                 <button type="submit" id="submitBtn"
                         class="px-5 py-2.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-semibold text-xs transition flex items-center gap-2 shadow-lg shadow-purple-600/30">
-                    <span>⚡</span> Start Bulk Ingestion
+                    Start Import
                 </button>
             </div>
         </form>
@@ -65,7 +61,7 @@
     <div class="bg-[#1e293b] border border-slate-700/80 rounded-xl p-6 shadow-sm space-y-4">
         <div class="flex items-center justify-between pb-3 border-b border-slate-700">
             <h3 class="text-base font-bold text-white flex items-center gap-2">
-                <span>📊</span> Bulk Ingestion Performance Results
+                Bulk Ingestion Performance Results
             </h3>
             <span class="px-3 py-1 rounded-full text-xs font-mono font-bold
                 {% if summary.throughput_per_sec >= 1000 %}bg-emerald-500/20 text-emerald-400 border border-emerald-500/30

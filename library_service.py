@@ -21,6 +21,8 @@ from auth import (
     validate_email, ValidationError
 )
 
+FINE_PER_OVERDUE_DAY = 1.0
+
 
 # =============================================================================
 # 1. FAST SEARCH (Q02 Feature 1)
@@ -672,7 +674,7 @@ def return_book(record_id: int, username: str, borrower_user_id: int = None) -> 
         if now > due_date:
             overdue_days = (now - due_date).days
             if overdue_days > 0:
-                fine = round(overdue_days * 1.0, 2)
+                fine = round(overdue_days * FINE_PER_OVERDUE_DAY, 2)
 
         # Update record
         cursor.execute(
@@ -723,13 +725,19 @@ def get_borrow_records(user_id: int = None, status: str = "All", limit: int = 20
     sql = """
         SELECT r.id, r.book_id, r.user_id, r.borrow_date, r.due_date, r.return_date,
                r.status, r.fine_amount, b.title, b.author, b.isbn, b.category,
-               u.username, u.full_name
+               u.username, u.full_name,
+               CASE WHEN r.status = 'BORROWED'
+                    THEN MAX(0, CAST(JULIANDAY('now', 'localtime') - JULIANDAY(r.due_date) AS INTEGER))
+                    ELSE 0 END AS overdue_days,
+               CASE WHEN r.status = 'BORROWED'
+                    THEN ROUND(MAX(0, CAST(JULIANDAY('now', 'localtime') - JULIANDAY(r.due_date) AS INTEGER)) * ?, 2)
+                    ELSE r.fine_amount END AS estimated_fine
         FROM borrow_records r
         JOIN books b ON r.book_id = b.id
         JOIN users u ON r.user_id = u.id
         WHERE 1=1
     """
-    params = []
+    params = [FINE_PER_OVERDUE_DAY]
 
     if user_id:
         sql += " AND r.user_id = ?"
@@ -753,19 +761,95 @@ def get_active_loans(user_id: int = None) -> list[dict]:
     return get_borrow_records(user_id=user_id, status="BORROWED", limit=500)
 
 
-def get_audit_logs(limit: int = 100) -> list[dict]:
-    """Retrieve recent audit logs for the security and quality viewer."""
+def get_audit_logs(
+    limit: int = 100,
+    start_date: str = None,
+    end_date: str = None,
+    operator: str = "",
+    action: str = "All"
+) -> list[dict]:
+    """Retrieve recent audit logs with filters supported by the persisted schema."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    sql = """SELECT id, timestamp, username, action, details
+             FROM audit_logs WHERE 1 = 1"""
+    params = []
+    if start_date:
+        sql += " AND timestamp >= ?"
+        params.append(f"{start_date} 00:00:00")
+    if end_date:
+        sql += " AND timestamp <= ?"
+        params.append(f"{end_date} 23:59:59")
+    if operator:
+        sql += " AND username LIKE ?"
+        params.append(f"%{operator}%")
+    if action and action != "All":
+        sql += " AND action = ?"
+        params.append(action)
+    sql += " ORDER BY timestamp DESC, id DESC LIMIT ?"
+    params.append(limit)
+    cursor.execute(sql, params)
+    logs = [dict(row) for row in cursor.fetchall()]
+    conn.close()
+    return logs
+
+
+def get_circulation_events(limit: int = 100) -> list[dict]:
+    """Retrieve persisted issue and return audit events for the admin transaction log."""
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
         """SELECT id, timestamp, username, action, details
            FROM audit_logs
-           ORDER BY timestamp DESC LIMIT ?""",
+           WHERE action IN ('BOOK_ISSUED', 'BOOK_RETURNED')
+           ORDER BY timestamp DESC, id DESC
+           LIMIT ?""",
         (limit,)
     )
-    logs = [dict(row) for row in cursor.fetchall()]
+    events = [dict(row) for row in cursor.fetchall()]
     conn.close()
-    return logs
+    return events
+
+
+def get_student_loan_summary(member_identifier: str) -> dict | None:
+    """Find a student by the existing username identifier and summarize active loans."""
+    identifier = (member_identifier or "").strip()
+    if not identifier:
+        return None
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT id, username, full_name
+           FROM users
+           WHERE role = 'student' AND is_active = 1 AND username = ?""",
+        (identifier,)
+    )
+    student = cursor.fetchone()
+    if not student:
+        conn.close()
+        return None
+
+    cursor.execute(
+        """SELECT b.title, b.isbn, r.borrow_date, r.due_date,
+                  MAX(0, CAST(JULIANDAY('now', 'localtime') - JULIANDAY(r.due_date) AS INTEGER))
+                      AS overdue_days,
+                  ROUND(MAX(0, CAST(JULIANDAY('now', 'localtime') - JULIANDAY(r.due_date) AS INTEGER)) * ?, 2)
+                      AS fine_amount
+           FROM borrow_records r
+           JOIN books b ON b.id = r.book_id
+           WHERE r.user_id = ? AND r.status = 'BORROWED'
+           ORDER BY r.due_date ASC""",
+        (FINE_PER_OVERDUE_DAY, student["id"])
+    )
+    loans = [dict(row) for row in cursor.fetchall()]
+    conn.close()
+    return {
+        "student": dict(student),
+        "loans": loans,
+        "total_fine": round(sum(loan["fine_amount"] for loan in loans), 2),
+        "fine_per_day": FINE_PER_OVERDUE_DAY
+    }
 
 
 # =============================================================================
@@ -805,14 +889,19 @@ def get_dashboard_metrics() -> dict:
     cursor.execute("""
         SELECT
             COUNT(*) as active_loans,
-            COALESCE(SUM(CASE WHEN due_date < CURRENT_TIMESTAMP THEN 1 ELSE 0 END), 0) as overdue_loans,
-            COALESCE(SUM(fine_amount), 0.0) as total_fines
+            COALESCE(SUM(CASE WHEN due_date < DATETIME('now', 'localtime') THEN 1 ELSE 0 END), 0) as overdue_loans,
+            COALESCE(SUM(
+                CASE WHEN due_date < DATETIME('now', 'localtime')
+                     THEN CAST(JULIANDAY('now', 'localtime') - JULIANDAY(due_date) AS INTEGER) * ?
+                     ELSE 0 END
+            ), 0.0) as outstanding_fines
         FROM borrow_records
         WHERE status = 'BORROWED'
-    """)
+    """, (FINE_PER_OVERDUE_DAY,))
     loan_stats = cursor.fetchone()
     active_loans = loan_stats["active_loans"]
     overdue_loans = loan_stats["overdue_loans"]
+    outstanding_fines = round(loan_stats["outstanding_fines"], 2)
 
     # Total fines collected/accrued across all records
     cursor.execute("SELECT COALESCE(SUM(fine_amount), 0.0) as all_fines FROM borrow_records")
@@ -827,7 +916,11 @@ def get_dashboard_metrics() -> dict:
 
     # 5. Category distribution for chart
     cursor.execute("""
-        SELECT category, COUNT(*) as titles, COALESCE(SUM(total_copies), 0) as copies
+        SELECT category,
+               COUNT(*) as titles,
+               COALESCE(SUM(total_copies), 0) as copies,
+               COALESCE(SUM(available_copies), 0) as available_copies,
+               COALESCE(SUM(total_copies - available_copies), 0) as borrowed_copies
         FROM books
         WHERE is_active = 1
         GROUP BY category
@@ -857,6 +950,7 @@ def get_dashboard_metrics() -> dict:
         "active_loans": active_loans,
         "overdue_loans": overdue_loans,
         "total_fines_accrued": total_fines_accrued,
+        "outstanding_fines": outstanding_fines,
         "avg_search_latency_ms": avg_search_latency,
         "category_distribution": category_distribution,
         "recent_activity": recent_activity,
@@ -907,7 +1001,7 @@ def get_report_currently_issued(category: str = "All") -> list[dict]:
             r.borrow_date,
             r.due_date,
             CASE
-                WHEN r.due_date < CURRENT_TIMESTAMP THEN 'OVERDUE'
+                WHEN r.due_date < DATETIME('now', 'localtime') THEN 'OVERDUE'
                 ELSE 'ON_LOAN'
             END as status
         FROM borrow_records r
@@ -944,14 +1038,14 @@ def get_report_overdue_books() -> list[dict]:
             u.email,
             r.borrow_date,
             r.due_date,
-            ROUND((JULIANDAY(CURRENT_TIMESTAMP) - JULIANDAY(r.due_date)), 1) as days_overdue,
-            MAX(0, CAST(JULIANDAY(CURRENT_TIMESTAMP) - JULIANDAY(r.due_date) AS INTEGER)) as estimated_fine
+            ROUND((JULIANDAY('now', 'localtime') - JULIANDAY(r.due_date)), 1) as days_overdue,
+            MAX(0, CAST(JULIANDAY('now', 'localtime') - JULIANDAY(r.due_date) AS INTEGER)) * ? as estimated_fine
         FROM borrow_records r
         JOIN books b ON r.book_id = b.id
         JOIN users u ON r.user_id = u.id
         WHERE r.status = 'BORROWED' AND r.due_date < CURRENT_TIMESTAMP
         ORDER BY days_overdue DESC
-    """)
+    """, (FINE_PER_OVERDUE_DAY,))
     report = [dict(r) for r in cursor.fetchall()]
     conn.close()
     return report

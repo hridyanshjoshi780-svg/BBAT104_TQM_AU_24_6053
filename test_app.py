@@ -42,7 +42,7 @@ from library_service import (
     get_report_currently_issued, get_report_overdue_books,
     get_report_circulation_activity, get_report_member_summary,
     export_report_to_csv, import_books_from_csv, get_sample_csv_template,
-    get_audit_logs
+    get_audit_logs, get_student_loan_summary
 )
 from sqc_analysis import generate_sqc_chart
 from web_app import app
@@ -466,6 +466,7 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
         resp = self.client.get("/login")
         self.assertEqual(resp.status_code, 200)
         self.assertIn(b"Library Management System", resp.data)
+        self.assertNotIn(b"BBAT104 Total Quality Management", resp.data)
 
         # 2. Authenticate session via test client
         with self.client.session_transaction() as sess:
@@ -480,32 +481,32 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
         # 3. Access Dashboard
         dash_resp = self.client.get("/dashboard")
         self.assertEqual(dash_resp.status_code, 200)
-        self.assertIn(b"Operational Control Center", dash_resp.data)
+        self.assertIn(b"Library operations", dash_resp.data)
 
         # 4. Access Catalog
         cat_resp = self.client.get("/catalog")
         self.assertEqual(cat_resp.status_code, 200)
-        self.assertIn(b"Book Catalog", cat_resp.data)
+        self.assertIn(b"Catalog &amp; Search", cat_resp.data)
 
         # 5. Access Circulation
         circ_resp = self.client.get("/circulation")
         self.assertEqual(circ_resp.status_code, 200)
-        self.assertIn(b"Circulation Desk", circ_resp.data)
+        self.assertIn(b"Issue &amp; Return", circ_resp.data)
 
         # 6. Access Members
         mem_resp = self.client.get("/members")
         self.assertEqual(mem_resp.status_code, 200)
-        self.assertIn(b"Member Management", mem_resp.data)
+        self.assertIn(b"Members", mem_resp.data)
 
         # 7. Access Reports
         rep_resp = self.client.get("/reports")
         self.assertEqual(rep_resp.status_code, 200)
-        self.assertIn(b"Optimized Management Reports", rep_resp.data)
+        self.assertIn(b"Reports", rep_resp.data)
 
         # 8. Access CSV Import
         imp_resp = self.client.get("/import-csv")
         self.assertEqual(imp_resp.status_code, 200)
-        self.assertIn(b"Bulk Catalog Ingestion", imp_resp.data)
+        self.assertIn(b"CSV Import", imp_resp.data)
 
         # 9. Download CSV Template
         tmpl_resp = self.client.get("/api/csv-template")
@@ -515,7 +516,7 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
         # 10. Audit log route
         audit_resp = self.client.get("/audit")
         self.assertEqual(audit_resp.status_code, 200)
-        self.assertIn(b"Audit Trail", audit_resp.data)
+        self.assertIn(b"Audit logs", audit_resp.data)
 
     def test_26_production_initialization_uses_configured_admin_only(self):
         production_db = os.path.join(self.temp_dir.name, "production_library.db")
@@ -681,6 +682,80 @@ class TestLibraryManagementSystemReview2(unittest.TestCase):
 
         return_book(student_loan["id"], "admin")
         return_book(other_loan["record_id"], "admin")
+
+    def test_34_dashboard_student_fine_lookup_and_audit_filters(self):
+        with self.client.session_transaction() as sess:
+            sess["user"] = {
+                "id": 1,
+                "username": "admin",
+                "full_name": "System Administrator",
+                "email": "admin@library.edu",
+                "role": "admin"
+            }
+
+        initial_dashboard = self.client.get("/dashboard").data
+        self.assertNotIn(b"lookup_fixture", initial_dashboard)
+        self.assertNotIn(b"Fine:", initial_dashboard)
+        student = register_user(
+            "lookup_fixture",
+            "securePass123",
+            "Lookup Student",
+            "lookup_fixture@unit.edu"
+        )
+        book = add_book(
+            "Fine Lookup Fixture",
+            "Test Author",
+            "978-8888888881",
+            "Testing",
+            1,
+            "admin"
+        )
+        issued = issue_book(book["id"], student["id"], "admin")
+        due_date = (datetime.now() - timedelta(days=6, minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+        conn = get_connection()
+        conn.execute(
+            "UPDATE borrow_records SET due_date = ? WHERE id = ?",
+            (due_date, issued["record_id"])
+        )
+        conn.commit()
+        conn.close()
+
+        summary = get_student_loan_summary("lookup_fixture")
+        self.assertIsNotNone(summary)
+        self.assertEqual(summary["student"]["full_name"], "Lookup Student")
+        self.assertEqual(summary["loans"][0]["title"], "Fine Lookup Fixture")
+        self.assertGreaterEqual(summary["loans"][0]["overdue_days"], 5)
+        self.assertEqual(
+            summary["loans"][0]["fine_amount"],
+            summary["loans"][0]["overdue_days"] * summary["fine_per_day"]
+        )
+        self.assertEqual(summary["total_fine"], summary["loans"][0]["fine_amount"])
+        self.assertIsNone(get_student_loan_summary("no_such_student"))
+
+        response = self.client.get("/dashboard?member=lookup_fixture")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Lookup Student", response.data)
+        self.assertIn(b"Fine Lookup Fixture", response.data)
+        self.assertIn(b"Outstanding overdue fines", response.data)
+
+        filtered_logs = get_audit_logs(
+            limit=250,
+            operator="admin",
+            action="BOOK_ISSUED"
+        )
+        self.assertTrue(any("Fine Lookup Fixture" in row["details"] for row in filtered_logs))
+        audit_page = self.client.get("/audit?action=BOOK_ISSUED&operator=admin")
+        self.assertEqual(audit_page.status_code, 200)
+        self.assertIn(b"Fine Lookup Fixture", audit_page.data)
+
+        metrics = get_dashboard_metrics()
+        category = next(
+            row for row in metrics["category_distribution"]
+            if row["category"] == "Testing"
+        )
+        self.assertEqual(category["borrowed_copies"], 1)
+        self.assertEqual(category["available_copies"], category["copies"] - 1)
+        self.assertGreaterEqual(metrics["outstanding_fines"], summary["total_fine"])
 
 
 if __name__ == "__main__":

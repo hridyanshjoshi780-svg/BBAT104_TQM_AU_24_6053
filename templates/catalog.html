@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Catalog & Fast Search — BBAT104 Library Management System{% endblock %}
+{% block title %}Catalog & Search — Library Management System{% endblock %}
 
 {% block content %}
 <div class="space-y-6">
@@ -9,13 +9,10 @@
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-800">
         <div>
             <h1 class="text-2xl font-bold text-white tracking-tight flex items-center gap-2">
-                <span>Book Catalog & Fast Search</span>
-                <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-sky-500/20 text-sky-400 border border-sky-500/30">
-                    Q02 Fast Search
-                </span>
+                <span>Catalog &amp; Search</span>
             </h1>
             <p class="text-xs text-slate-400 mt-1">
-                Sub-string & prefix search across titles, authors, and ISBNs backed by B-Tree indices.
+                Search and manage titles, identifiers, categories, and available stock.
             </p>
         </div>
 
@@ -23,7 +20,7 @@
         <div>
             <button type="button" onclick="openAddBookModal()"
                     class="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold text-xs transition flex items-center gap-1.5 shadow-md shadow-sky-600/30">
-                <span>➕</span> Add New Book
+                Add Book
             </button>
         </div>
         {% endif %}
@@ -39,7 +36,6 @@
                     <input type="text" id="searchInput" name="q" value="{{ query }}"
                            placeholder="Search Title, Author, or ISBN..."
                            class="w-full pl-9 pr-4 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white placeholder-slate-500 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500">
-                    <span class="absolute left-3 top-2.5 text-slate-400 text-xs">🔍</span>
                 </div>
             </div>
 
@@ -85,7 +81,7 @@
             </div>
             <div class="flex items-center gap-2">
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cyan-950/60 text-cyan-300 border border-cyan-500/30 font-mono text-[11px]">
-                    <span>⚡ Query Latency:</span>
+                    <span>Query latency:</span>
                     <strong class="text-white">{{ search_res.duration_ms }} ms</strong>
                 </span>
                 <span class="text-[11px] {% if search_res.duration_ms <= 50.0 %}text-emerald-400{% else %}text-amber-400{% endif %} font-medium">
@@ -104,7 +100,10 @@
                         <th class="py-3 px-4">Title & Author</th>
                         <th class="py-3 px-4">ISBN</th>
                         <th class="py-3 px-4">Category</th>
-                        <th class="py-3 px-4 text-center">Stock Availability</th>
+                        <th class="py-3 px-4 text-right">Total copies</th>
+                        <th class="py-3 px-4 text-right">Available</th>
+                        <th class="py-3 px-4 text-right">Borrowed</th>
+                        <th class="py-3 px-4">Status</th>
                         <th class="py-3 px-4 text-right">Actions</th>
                     </tr>
                 </thead>
@@ -122,16 +121,16 @@
                                     {{ book.category }}
                                 </span>
                             </td>
-                            <td class="py-3 px-4 text-center">
-                                {% if book.available_copies > 0 %}
-                                    <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                                        {{ book.available_copies }} / {{ book.total_copies }} Available
-                                    </span>
-                                {% else %}
-                                    <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/30">
-                                        All Borrowed (0 / {{ book.total_copies }})
-                                    </span>
-                                {% endif %}
+                            <td class="py-3 px-4 text-right">{{ book.total_copies }}</td>
+                            <td class="py-3 px-4 text-right">{{ book.available_copies }}</td>
+                            <td class="py-3 px-4 text-right">{{ book.total_copies - book.available_copies }}</td>
+                            <td class="py-3 px-4">
+                                <span class="inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-semibold
+                                    {% if book.available_copies == 0 %}bg-rose-500/20 text-rose-300 border border-rose-500/30
+                                    {% elif book.available_copies < book.total_copies %}bg-amber-500/20 text-amber-300 border border-amber-500/30
+                                    {% else %}bg-emerald-500/20 text-emerald-300 border border-emerald-500/30{% endif %}">
+                                    {% if book.available_copies == 0 %}Out of Stock{% elif book.available_copies < book.total_copies %}Partially Available{% else %}Available{% endif %}
+                                </span>
                             </td>
                             <td class="py-3 px-4 text-right whitespace-nowrap">
                                 <div class="inline-flex items-center space-x-1.5">
@@ -163,8 +162,7 @@
                         {% endfor %}
                     {% else %}
                         <tr>
-                            <td colspan="5" class="py-12 text-center text-slate-400">
-                                <div class="text-3xl mb-2">🔍</div>
+                            <td colspan="8" class="py-12 text-center text-slate-400">
                                 <div class="text-sm font-medium text-slate-300">No books found matching your criteria.</div>
                                 <div class="text-xs text-slate-500 mt-1">Try clearing filters or checking for typos.</div>
                             </td>

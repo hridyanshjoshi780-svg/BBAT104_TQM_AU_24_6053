@@ -26,15 +26,17 @@
 |---|---|---|---|
 | **1. Fast Search** | Q02 Feature 1 | SQLite FTS5 trigram index for case-insensitive substring searches of 3+ characters, with a short-query fallback; category filtering uses a B-Tree index. `EXPLAIN QUERY PLAN` confirms indexed execution. Mean latency: **2.14 ms** (Target: &le; 50 ms). | **PASS** |
 | **2. Optimized Reports** | Q02 Feature 2 | 5 management reports (Inventory Distribution, Currently Issued, Overdue Books, Circulation Activity, Member Summary) with SQL aggregation and CSV export. Mean generation time: **9.27 ms** (Target: &le; 200 ms). | **PASS** |
-| **3. Centralized Dashboard** | Q02 Feature 3 | Real-time control center with KPI tiles, Chart.js charts, and an activity stream; metrics are read from a consistent database snapshot. Mean aggregation time: **2.08 ms** (Target: &le; 100 ms). | **PASS** |
+| **3. Centralized Dashboard** | Q02 Feature 3 | Compact operational metrics, category-wise inventory/borrowing chart, activity stream, and admin-only student loan/fine lookup; metrics are read from a consistent database snapshot. Mean aggregation time: **2.08 ms** (Target: &le; 100 ms). | **PASS** |
 | **4. Bulk CSV Import** | Q02 Feature 4 | Batch ingestion with strict headers, positive-copy validation, BOM support, duplicate skipping, row/file limits, and atomic `executemany`. Throughput: **16,218.3 records/sec** (Target: &ge; 1,000 rec/sec). | **PASS** |
 | **5. Efficient Database Queries** | Q02 Feature 5 | Parameterized queries, selective projections, seven B-Tree indexes, WAL mode, and indexed substring search. Single-record lookup mean: **0.004 ms** (Target: &le; 10 ms). | **PASS** |
 | **Book & Catalog CRUD** | Core System | Add book, view details, update metadata/stock, delete/archive with active loan protection safeguards. | **PASS** |
 | **Member Management CRUD** | Core System | Register members, edit profiles, role assignment (`admin`/`student`), safe deletion restricted if active loans exist. | **PASS** |
 | **Atomic Issue & Return** | Core Workflow | Single-step ACID transaction (`BEGIN IMMEDIATE`), concurrency race protection, bounded 1–90 day loan duration, and consistent overdue fine estimates. Mean latency: **0.91 ms** (Target: &le; 50 ms). | **PASS** |
-| **Browser Web Interface** | Usability | Responsive dark UI built with Flask, HTML5, Tailwind CSS, and Chart.js. Fully responsive across desktop, tablet, and mobile. | **PASS** |
-| **Automated Testing Suite** | QA Engineering | 33 unit and integration tests run against an isolated temporary database. | **PASS** |
+| **Browser Web Interface** | Usability | Responsive light UI built with Flask, HTML5, Tailwind CSS, and Chart.js. Fully responsive across desktop, tablet, and mobile. | **PASS** |
+| **Automated Testing Suite** | QA Engineering | 34 unit and integration tests run against an isolated temporary database. | **PASS** |
 | **Production Deployment Config** | Deployment | `Procfile`, `render.yaml`, `Dockerfile`, production WSGI entry point, generated deployment secrets, and `/health` endpoint. Cloud SQLite persistence still requires a mounted persistent disk. | **CONFIGURED; STORAGE LIMITATION DOCUMENTED** |
+
+**Data model notes:** Student lookup uses the existing username/member identifier because the schema has no separate roll-number field. Fine payment status and audit operator roles are not stored; dashboard outstanding fines therefore estimate active overdue loans, and audit filters cover only the persisted timestamp, operator, and event type.
 
 ---
 
@@ -172,7 +174,7 @@ The automated test suite runs against an isolated temporary SQLite database, gua
 ```bash
 python -m unittest test_app.py -v
 ```
-**Results:** `Ran 33 tests &bull; OK`
+**Results:** `Ran 34 tests &bull; OK`
 
 ### 2. Run Quantitative Performance Benchmark
 ```bash
