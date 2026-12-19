@@ -200,69 +200,114 @@ Evaluated against a synthetic dataset of **3,000 catalog books, 300 registered m
 
 ## Installation and Setup
 
-### 1. Prerequisites
-- Python 3.10 or higher
-- Git
+### Linux and Other POSIX Systems
 
-### 2. Clone Repository
+1. Clone the existing repository and enter the project directory:
+
 ```bash
-git clone git@github.com:hridyanshjoshi780-svg/BBAT104_TQM_AU_24_6053.git
+git clone https://github.com/hridyanshjoshi780-svg/BBAT104_TQM_AU_24_6053.git
 cd BBAT104_TQM_AU_24_6053
 ```
 
-### 3. Create & Activate Virtual Environment
+2. Check the Python version:
+
+```bash
+python3 --version
+```
+
+Use Python 3.10 or newer.
+
+3. Create a virtual environment:
+
 ```bash
 python3 -m venv .venv
+```
+
+4. Activate it:
+
+```bash
 source .venv/bin/activate
 ```
 
-### 4. Install Dependencies
+5. Install the project dependencies:
+
 ```bash
-pip install -r requirements.txt
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
 ```
 
-### 5. Environment Configuration
-Copy the local-development environment template. `run.sh` loads `.env` automatically:
+6. Configure local development environment variables if needed:
+
 ```bash
 cp .env.example .env
 ```
-The template uses development-only demo credentials. Set `ADMIN_PASSWORD` appropriately for production use:
-```ini
-APP_ENV=development
-ADMIN_PASSWORD=admin123
-DATABASE_PATH=library.db
-```
 
-### 6. Initialize Database
-The application initializes the database on startup, or you can initialize it manually:
+The template contains development values for `APP_ENV`, `ADMIN_PASSWORD` and `DATABASE_PATH`. Do not commit `.env`; it is excluded by `.gitignore`.
+
+7. Prepare or initialize the SQLite database:
+
+The application calls `init_db()` automatically before opening the GUI or CLI. No separate migration command is required for normal startup. To initialize explicitly:
+
 ```bash
 python database.py
 ```
 
----
+The database file defaults to `library.db` and is excluded from Git. On a fresh database, the application creates the required tables and demo accounts.
+
+### Windows
+
+The application uses Tkinter and can be run directly when the selected Python installation provides a Tk-enabled desktop environment:
+
+```powershell
+git clone https://github.com/hridyanshjoshi780-svg/BBAT104_TQM_AU_24_6053.git
+cd BBAT104_TQM_AU_24_6053
+
+py -3.10 -m venv .venv
+.venv\Scripts\activate
+
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python app.py
+```
+
+`run.sh` is a POSIX launcher and is not used on Windows.
 
 ## Running the Application
 
-### Desktop Interface
+### Linux
+
+Use the project launcher:
+
 ```bash
 ./run.sh
-# OR explicitly:
+```
+
+Or run the Python entry point directly:
+
+```bash
+.venv/bin/python app.py
+```
+
+When no graphical display is available or Tkinter is unavailable, `app.py` falls back to a terminal menu. Tkinter can be installed on Debian/Ubuntu with `sudo apt install -y python3-tk`.
+
+### Windows
+
+From the activated virtual environment:
+
+```powershell
 python app.py
 ```
-On Linux, install the operating-system Tk package if the selected Python interpreter does not include Tkinter.
 
-The existing GUI covers login, catalog search, circulation, SQC charts, book addition, and audit viewing. Reusable dashboard, member, reporting, and CSV operations remain in `library_service.py`; this cleanup does not expand GUI coverage.
+## Demo Login Credentials
 
----
+The following accounts are development/demo accounts. They should not be treated as secure production credentials.
 
-## Default Evaluation Accounts
-
-| Role | Username | Password | Access Privileges |
+| Role | Username | Password | Notes |
 |---|---|---|---|
-| **Administrator** | `admin` | `admin123` | Local development/test only. |
-| **Student (Patron)** | `student1` | `student123` | Local development/test only. |
+| Administrator | `admin` | `admin123` | Default Administrator in a development database. |
+| Student | `student1` | `student123` | Demo Student account. |
 
-Production database initialization requires an operator-provided `ADMIN_PASSWORD` and does not seed the demo student account.
+For production initialization, set `APP_ENV=production` and provide a strong `ADMIN_PASSWORD` of at least 12 characters that is not `admin123`. The application rejects an unsafe production administrator password.
 
 ---
 
