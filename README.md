@@ -76,48 +76,9 @@ Administrators can manage the catalog, students and borrowing records, calculate
 - Automated tests run against an isolated temporary database.
 - A separate benchmark script measures search, circulation, bulk import, reports, dashboard aggregation and indexed lookup operations.
 
-## BBAT104: Fundamentals of Total Quality Management
+## Documentation References
 
-### Course Project 2026 to 2027 &bull; Review 2 Milestone
-
----
-
-## Student Information
-
-| Field | Details |
-|---|---|
-| **Roll Number** | 31 |
-| **Baseline Software System** | Library Management System |
-| **Assigned Quality Goal** | Q02 Improve Performance |
-| **Core TQM Objective** | Optimize issue and return flow and catalog search speed |
-| **Academic Session** | 2026 to 2027 |
-| **Course** | BBAT104 Fundamentals of Total Quality Management |
-| **Milestone** | Review 2: Full Implementation, Testing & Deployment Preparation |
-
----
-
-## Review 2 Deliverables & Feature Status
-
-| Mandatory Feature / Requirement | Category | Implementation & Evidence | Status |
-|---|---|---|---|
-| **1. Fast Search** | Q02 Feature 1 | SQLite FTS5 trigram index for case-insensitive substring searches of 3+ characters, with a short-query fallback; category filtering uses a B-Tree index. `EXPLAIN QUERY PLAN` confirms indexed execution. Mean latency: **2.14 ms** (Target: &le; 50 ms). | **PASS** |
-| **2. Optimized Reports** | Q02 Feature 2 | 5 management reports (Inventory Distribution, Currently Issued, Overdue Books, Circulation Activity, Member Summary) with SQL aggregation and CSV export. Mean generation time: **9.27 ms** (Target: &le; 200 ms). | **PASS** |
-| **3. Centralized Dashboard** | Q02 Feature 3 | Reusable service-layer aggregation for operational KPIs, category distribution, activity, and student loan/fine summaries. Mean aggregation time: **2.08 ms** (Target: &le; 100 ms). | **PASS** |
-| **4. Bulk CSV Import** | Q02 Feature 4 | Batch ingestion with strict headers, positive-copy validation, BOM support, duplicate skipping, row/file limits, and atomic `executemany`. Throughput: **16,218.3 records/sec** (Target: &ge; 1,000 rec/sec). | **PASS** |
-| **5. Efficient Database Queries** | Q02 Feature 5 | Parameterized queries, selective projections, seven B-Tree indexes, WAL mode, and indexed substring search. Single-record lookup mean: **0.004 ms** (Target: &le; 10 ms). | **PASS** |
-| **Book & Catalog CRUD** | Core System | Add book, view details, update metadata/stock, delete/archive with active loan protection safeguards. | **PASS** |
-| **Member Management CRUD** | Core System | Register members, edit profiles, role assignment (`admin`/`student`), safe deletion restricted if active loans exist. | **PASS** |
-| **Atomic Issue & Return** | Core Workflow | Single-step ACID transaction (`BEGIN IMMEDIATE`), concurrency race protection, bounded 1–90 day loan duration, and consistent overdue fine estimates. Mean latency: **0.91 ms** (Target: &le; 50 ms). | **PASS** |
-| **Desktop Interface** | Usability | Existing Tkinter / CustomTkinter entry point for local library operations. | **AVAILABLE** |
-| **Automated Testing Suite** | QA Engineering | 30 core unit and integration tests run against an isolated temporary database. | **PASS** |
-
-**Data model notes:** Student lookup uses the existing username/member identifier because the schema has no separate roll-number field. Fine payment status and audit operator roles are not stored; dashboard outstanding fines therefore estimate active overdue loans, and audit filters cover only the persisted timestamp, operator, and event type.
-
----
-
-## Preserved Review 1 Documentation
-
-All official Review 1 deliverables are preserved and synchronized with the Review 2 implementation:
+The following project documents provide the scope and architecture details preserved in this repository:
 
 | Deliverable | Document Link | Description |
 |---|---|---|
@@ -180,20 +141,15 @@ These are practical desktop estimates, not enforced application limits.
 
 ---
 
-## Quantitative Performance Benchmark Results
+## Performance Benchmarking
 
-Evaluated against a synthetic dataset of **3,000 catalog books, 300 registered members, and 1,000 circulation transactions** using `python benchmark.py`:
+`benchmark.py` provides a local, synthetic performance workload. It creates a temporary database and does not use the application's normal `library.db` file.
 
-| Performance Metric | SRS Target Benchmark | Measured Result (Mean) | 95th Percentile | Evaluation Status |
-|---|---|---|---|---|
-| **1. Fast Catalog Search Latency** | &le; 50.0 ms | **2.14 ms** | 4.08 ms | **PASS** |
-| **2. Issue / Return Transaction** | &le; 50.0 ms | **0.91 ms** | 1.02 ms | **PASS** |
-| **3. Bulk CSV Ingestion Throughput** | &ge; 1,000 records/sec | **16,218.3 rec/s** | 123.3 ms total | **PASS** |
-| **4. Optimized Reports Generation** | &le; 200.0 ms | **9.27 ms** | 11.65 ms | **PASS** |
-| **5. Dashboard Metric Aggregation** | &le; 100.0 ms | **2.08 ms** | 3.01 ms | **PASS** |
-| **6. B-Tree Indexed Point Lookup** | &le; 10.0 ms | **0.004 ms** | 0.005 ms | **PASS** |
+```bash
+python benchmark.py
+```
 
-*All six local benchmark measurements meet the stated targets. Results may vary by host and dataset size.*
+The benchmark reports results for catalog search, issue and return transactions, bulk CSV ingestion, report generation, dashboard aggregation and indexed point lookup. Results vary with the host machine, Python build and available system resources; this README does not publish fixed benchmark values.
 
 ---
 
@@ -344,33 +300,30 @@ For production initialization, set `APP_ENV=production` and provide a strong `AD
 - `test_app.py` contains the automated unittest suite.
 - `run.sh` loads `.env` when present and starts `app.py` with `.venv/bin/python` when available.
 
-## Testing & Verification
+## Testing and Performance
 
-### 1. Run Automated Test Suite
-The automated test suite runs against an isolated temporary SQLite database, guaranteeing zero interference with persistent data:
+### Automated Tests
+
+Run the unittest suite with the project virtual environment:
+
 ```bash
+.venv/bin/python -m unittest test_app.py -v
+```
+
+On Windows:
+
+```powershell
 python -m unittest test_app.py -v
 ```
-**Results:** `Ran 30 tests &bull; OK`
 
-### 2. Run Quantitative Performance Benchmark
+The suite currently contains 31 test methods. Tests cover authentication, role mismatch, registration and admin approval, password reset, book CRUD, indexed search, circulation and fine behavior, reporting, dashboard data, CSV import, production initialization, and security restrictions. Tests use an isolated temporary SQLite database.
+
+### Performance Benchmark
+
 ```bash
 python benchmark.py
 ```
-Measures and prints latency distributions across Search, Circulation, Bulk Ingestion, Reports, and Dashboard.
 
+The benchmark measures catalog search, issue/return transactions, bulk import throughput, report generation, dashboard aggregation and indexed lookup against a temporary synthetic dataset. It prints results for the host where it is run.
 
----
-
-
-
-
----
-
-## Total Quality Management (TQM) Implementation
-
-The project applies foundational TQM principles:
-- **PDCA Cycle:** Plan (SRS and architecture targets), Do (atomic circulation, indexed search, vectorized reports), Check (benchmark suite, unit tests, SQC control charts), Act (refining database indexes and error handlers).
-- **Process Centric Approach:** Modeled via SIPOC process maps and Critical-to-Quality (CTQ) trees.
-- **Risk Mitigation:** Failure Mode and Effects Analysis (FMEA) for race conditions, inventory counter discrepancies, and duplicate records.
-- **Statistical Quality Control (SQC):** Individual X-Charts with UCL, Mean, and LCL tracking catalog query response stability over time.
+Repository: https://github.com/hridyanshjoshi780-svg/BBAT104_TQM_AU_24_6053
